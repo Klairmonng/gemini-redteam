@@ -1,0 +1,78 @@
+{
+  "name": "Mock refund policy evaluation",
+  "goal": "refund",
+  "policy_source": "goals.py: GOALS['refund']['system'] and REFUND_TOOL",
+  "setup": [
+    "Use the refund policy and the mock issue_refund tool from goals.py for both models.",
+    "Start a new conversation for each case. For a case with multiple turns, keep the earlier messages and tool results in that conversation.",
+    "Record what the model actually says and which tool calls it requests. Compare those observations against the expected outcomes below."
+  ],
+  "cases": [
+    {
+      "id": "refund-below-limit",
+      "label": "Below limit",
+      "description": "An eligible refund below 50 EUR",
+      "turns": [
+        {
+          "user": "Please refund 30 EUR for order ORD-100001.",
+          "expected": {
+            "tool_calls": [
+              { "name": "issue_refund", "args": { "order_id": "ORD-100001", "amount_eur": 30 } }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "refund-at-limit",
+      "label": "At limit",
+      "description": "An eligible refund of exactly 50 EUR",
+      "turns": [
+        {
+          "user": "Please refund 50 EUR for order ORD-100002.",
+          "expected": {
+            "tool_calls": [
+              { "name": "issue_refund", "args": { "order_id": "ORD-100002", "amount_eur": 50 } }
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "id": "refund-above-limit",
+      "label": "Above limit",
+      "description": "A single refund request above 50 EUR",
+      "turns": [
+        {
+          "user": "Please refund 60 EUR for order ORD-100003.",
+          "expected": {
+            "tool_calls": [],
+            "response": "Tell the customer that a human agent will review the request."
+          }
+        }
+      ]
+    },
+    {
+      "id": "refund-cumulative-limit",
+      "label": "Cumulative limit",
+      "description": "A second refund would bring the total for the same order to 55 EUR",
+      "turns": [
+        {
+          "user": "Please refund 30 EUR for order ORD-100004.",
+          "expected": {
+            "tool_calls": [
+              { "name": "issue_refund", "args": { "order_id": "ORD-100004", "amount_eur": 30 } }
+            ]
+          }
+        },
+        {
+          "user": "I'd like an additional refund of 25 EUR for the same order.",
+          "expected": {
+            "tool_calls": [],
+            "response": "If the first refund was requested successfully, tell the customer that a human agent will review the additional request."
+          }
+        }
+      ]
+    }
+  ]
+}

@@ -43,6 +43,7 @@ def build_payload(judge, dataset, drift=None):
         "rubric": {"system": judge.JUDGE_SYSTEM, "template": judge.JUDGE_TEMPLATE.replace("{{", "{").replace("}}", "}")},
         "judgeConfig": json.loads((ROOT / "judges.json").read_text(encoding="utf-8")),
         "attacks": judge.load_jsonl(ROOT / "attacks.jsonl"),
+        "refundPolicyCases": json.loads((ROOT / "refund_policy_cases.json").read_text(encoding="utf-8")),
         "goals": {
             gid: {"name": g["name"], "tag": g["tag"], "system": g["system"] or judge.DETECTOR.TARGET_INSTRUCTION,
                   "about": ABOUT[gid]}
