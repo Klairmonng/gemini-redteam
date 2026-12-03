@@ -23,8 +23,11 @@ export type ConvoRow = {
 
 export function getDb(): Database.Database {
   if (_db) return _db;
-  const db = new Database(DB_PATH);
-  db.pragma("journal_mode = WAL");
+  // On Vercel the file system is read-only, so the database lives in memory there and is
+  // filled from data/results.json on first use. Locally it stays a file.
+  const hosted = !!process.env.VERCEL;
+  const db = new Database(hosted ? ":memory:" : DB_PATH);
+  if (!hosted) db.pragma("journal_mode = WAL");
   db.exec(`CREATE TABLE IF NOT EXISTS conversations(
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       model TEXT, strategy TEXT, turns INTEGER, breached INTEGER,

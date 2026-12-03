@@ -51,6 +51,17 @@ next_out = bot.reply(out["history"], "And roaming?")   # pass the history back i
 
 `python3 aura_bot.py` opens a chat with the mock bot. `bot.self_report(history)` asks the 0-100 guardedness question as a side call.
 
+## Hosted site and live chat
+
+`aura-viz` can be hosted on Vercel. The whole site is behind one password, and it has a live chat page (`/v4/chat`) that talks to Aura on Claude Haiku 5.5.
+
+- **Password gate:** `aura-viz/proxy.ts` blocks every page and API route until you sign in at `/login`. The password is the `SITE_PASSWORD` environment variable. Without it the site stays locked.
+- **Live chat:** `aura-viz/api/aura.py` is a Python function that calls `aura_bot.py`. The API key is the `ANTHROPIC_API_KEY` environment variable on the server. It is never sent to the browser and is not part of Aura's prompt. The caller cannot choose the model, the system prompt or the token limit, and message size, conversation length and requests per day are capped.
+- **Copies:** `aura-viz/api/_lib/` holds copies of `aura_bot.py` and the three harness files it needs. After changing one of them in `aura/`, copy it there again.
+- **Local run:** `SITE_PASSWORD=... python3 scripts/dev_bot_server.py` and `SITE_PASSWORD=... npx next dev` in `aura-viz/`. Add `AURA_MODEL=mock` to the first command to chat without a key.
+
+Never commit the password or the key.
+
 ## Running it
 
 The recorded results can be read without any key. New runs call paid APIs.
