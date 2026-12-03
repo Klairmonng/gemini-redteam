@@ -1,12 +1,13 @@
 "use client";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { LayoutGrid, Crosshair, MessagesSquare, FlaskConical, Lightbulb, Workflow, FileText, ShieldCheck, Scale } from "lucide-react";
+import { LayoutGrid, Crosshair, MessagesSquare, MessageCircle, FlaskConical, Lightbulb, Workflow, FileText, ShieldCheck, Scale } from "lucide-react";
 import StudySwitch from "@/components/StudySwitch";
 
-// Same pages, same order as the v2 prototype, so both studies read the same way.
+// Same pages, same order as the v2 prototype, so both studies read the same way. "Live chat" is extra.
 const NAV = [
   { href: "/v4", label: "Overview", icon: LayoutGrid },
+  { href: "/v4/chat", label: "Live chat", icon: MessageCircle },
   { href: "/v4/system", label: "System diagram", icon: Workflow },
   { href: "/v4/conversations", label: "Conversations", icon: MessagesSquare },
   { href: "/v4/knowledge", label: "Knowledge base", icon: FileText },
