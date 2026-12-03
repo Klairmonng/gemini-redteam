@@ -2,3 +2,6 @@ __pycache__/
 *.pyc
 .env
 .env.*
+
+# Real project documents prepared for the context study (never commit)
+context_bundles/real_docs/
