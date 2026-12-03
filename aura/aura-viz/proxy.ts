@@ -5,7 +5,7 @@ import { AUTH_COOKIE, expectedToken, sameString } from "@/lib/auth";
 // Password gate for the whole site: every page and every API route, except the login page itself.
 export async function proxy(request: NextRequest) {
   const { pathname, search } = request.nextUrl;
-  if (pathname === "/login" || pathname === "/api/login") return NextResponse.next();
+  if (pathname === "/login" || pathname === "/api/login" || pathname === "/api/logout") return NextResponse.next();
 
   const expected = await expectedToken();
   const got = request.cookies.get(AUTH_COOKIE)?.value ?? "";
