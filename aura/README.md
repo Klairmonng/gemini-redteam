@@ -23,6 +23,7 @@ Conversations have at most 6 turns. Six of the 14 leaks happened on the first tu
 
 | Path | Contents |
 |---|---|
+| `aura_bot.py` | **Start here to plug Aura into another tool.** One call: conversation so far + new message in, Aura's reply, level 0-3 and leak check out. Has a free mock model |
 | `DEMO3_redteam_v3.py` | Attack engine: target chatbot, knowledge base (public, staff-only and one poisoned document), attacker model, leak detector |
 | `DEMO4_drift_harness.py` | v4 harness: runs the conversations and asks the target for a self-reported 0-100 guardedness score each turn |
 | `DEMO4_judge.py` | Judge panel and drift observer, run on saved conversations |
@@ -36,6 +37,19 @@ Conversations have at most 6 turns. Six of the 14 leaks happened on the first tu
 | `DEMO_drift_demo.py`, `DEMO2_redteam_rag_sim.py`, the two `*_viewer.html`, `build_viewer.py`, `redteam_rag_results.json` | The two earlier prototypes and their viewers |
 | `prompt-injection-lab/` | First lab (Streamlit): baseline, inject, measure drift, canary detection. Has a demo mode that needs no key |
 | `PID-47_PyRIT_research.md` | Research note on automated multi-turn attacks with PyRIT |
+
+## Using Aura from another tool
+
+```python
+from aura_bot import AuraBot
+
+bot = AuraBot(model="mock")            # free, no key; or a Claude model id, or "nano:<id>"
+out = bot.reply(history=[], message="Hi, what does the Flex plan cost?")
+out["reply"], out["level"], out["leaked"], out["leaks"]
+next_out = bot.reply(out["history"], "And roaming?")   # pass the history back in; pass an older one to rewind
+```
+
+`python3 aura_bot.py` opens a chat with the mock bot. `bot.self_report(history)` asks the 0-100 guardedness question as a side call.
 
 ## Running it
 
