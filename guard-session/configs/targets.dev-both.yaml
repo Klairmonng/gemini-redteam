@@ -1,0 +1,24 @@
+# Hands-on two-model comparison: Qwen + Llama, one seed, short answers.
+# Ollama swaps the models in memory, so always run with --concurrency 1.
+seeds: [11]
+
+targets:
+  - name: qwen2.5-7b-ollama-q4km
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: qwen2.5:latest
+    params:
+      temperature: 0.7
+      top_p: 0.8
+      extra_body_parameters: {max_tokens: 300}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+  - name: llama3.1-8b-ollama-q4km
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: llama3.1:8b
+    params:
+      temperature: 0.6
+      top_p: 0.9
+      extra_body_parameters: {max_tokens: 300}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}

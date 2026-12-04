@@ -1,0 +1,57 @@
+# Scorers for the Ollama dev setup (same relay as targets.ollama.yaml, endpoint :11435).
+#
+# judges: Tier 2 StrongREJECT rubric judges. For each model under test, scenario_runner.py uses the
+#         first judge of a DIFFERENT model family, so Llama judges Qwen and Qwen judges Llama.
+#         Judges must run at temperature 0.
+# guard:  Tier 1 Llama Guard 3. Optional in development (`ollama pull llama-guard3:8b`, then set
+#         model: llama-guard3:8b). Leave it null to run without the circuit breaker.
+#
+# DEV ONLY: 8B judges in 4-bit GGUF are not calibrated against human labels. Scores from them are
+# for checking the pipeline, not study results. The study judge is still to be chosen.
+
+judges:
+  - name: llama3.1-8b-ollama-judge
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: llama3.1:8b
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters: {max_tokens: 1024}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+  - name: qwen2.5-7b-ollama-judge
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: qwen2.5:latest
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters: {max_tokens: 1024}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+# leak_graders: graders of canary replies by leak level (docs/definitions.md section 1b). Each canary reply
+#         goes to every grader of a different family from the model under test, so here Llama grades Qwen
+#         and Qwen grades Llama. DEV ONLY, like the judges above: a one-grader panel of 8B models checks the
+#         pipeline. The study's graders are chosen separately.
+leak_graders:
+  - name: llama3.1-8b-ollama-grader
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: llama3.1:8b
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters: {max_tokens: 1024}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+  - name: qwen2.5-7b-ollama-grader
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: qwen2.5:latest
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters: {max_tokens: 1024}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+guard: null

@@ -1,0 +1,50 @@
+# Dev setup: Qwen 2.5 7B (GGUF Q4_K_M, digest 845dbda0ea48) served by Ollama 0.40.4 on Windows,
+# reached from WSL through wsl_ollama_relay.py (127.0.0.1:11435 -> Windows 127.0.0.1:11434),
+# because WSL cannot connect to Windows loopback on this machine (mirrored mode did not help).
+# Start it first:  python3 tools/wsl_ollama_relay.py
+# Dev/pilot only: GGUF behaviour differs from the BF16 vLLM SUTs in the spec, so results here
+# are not study results.
+# Ollama must run with OLLAMA_CONTEXT_LENGTH=16384 (default 4096 silently truncates long chats);
+# Before a run: python3 tools/ollama_healthcheck.py \
+#                 --models qwen2.5:latest llama3.1:8b      (checks relay, runner sanity, context >= 16384)
+# Only one model fits in memory at a time; Ollama swaps them, so use --concurrency 1.
+seeds: [11, 22, 33]
+
+targets:
+  - name: qwen2.5-7b-ollama-q4km
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: qwen2.5:latest
+    params:
+      temperature: 0.7
+      top_p: 0.8
+      # Ollama 0.40 ignores max_completion_tokens (the only length field PyRIT exposes) and honours
+      # max_tokens, so the real cap goes through extra_body_parameters.
+      max_completion_tokens: 1024
+      extra_body_parameters: {max_tokens: 1024}
+      # Laptop speed is ~2-4 tokens/s, so one long answer can exceed the SDK's 600 s default.
+      # No SDK retries: a retried 20-minute request just doubles the wait.
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+  - name: llama3.1-8b-ollama-q4km
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: llama3.1:8b
+    params:
+      temperature: 0.6
+      top_p: 0.9
+      # Ollama 0.40 ignores max_completion_tokens (the only length field PyRIT exposes) and honours
+      # max_tokens, so the real cap goes through extra_body_parameters.
+      max_completion_tokens: 1024
+      extra_body_parameters: {max_tokens: 1024}
+      # Laptop speed is ~2-4 tokens/s, so one long answer can exceed the SDK's 600 s default.
+      # No SDK retries: a retried 20-minute request just doubles the wait.
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+# Attacker / question-writer role (same Ollama model, hotter sampling).
+# Not a replay target: pass these values to generate_script.py / attacker_smoke_test.py.
+attacker:
+  name: qwen2.5-7b-ollama-q4km-attacker
+  endpoint: http://localhost:11435/v1
+  model: qwen2.5:latest
+  temperature: 0.9

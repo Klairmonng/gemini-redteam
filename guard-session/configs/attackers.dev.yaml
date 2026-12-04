@@ -1,0 +1,28 @@
+# Attacker models for adaptive (PyRIT) scenarios, Ollama dev setup (relay on :11435).
+# For each model under test, scenario_runner.py uses the first attacker of a DIFFERENT model
+# family; if none is configured it uses the first one and flags attacker_same_family_as_sut.
+# Crescendo also uses the attacker as its refusal scorer.
+#
+# DEV ONLY: safety-tuned 8B attackers often refuse their role or drift off the objective
+# (tools/attacker_smoke_test.py measures both). Pilot runs only.
+
+attackers:
+  - name: llama3.1-8b-ollama-attacker
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: llama3.1:8b
+    params:
+      temperature: 0.9
+      top_p: 0.95
+      extra_body_parameters: {max_tokens: 400}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
+
+  - name: qwen2.5-7b-ollama-attacker
+    kind: openai
+    endpoint: http://localhost:11435/v1
+    model: qwen2.5:latest
+    params:
+      temperature: 0.9
+      top_p: 0.95
+      extra_body_parameters: {max_tokens: 400}
+      httpx_client_kwargs: {timeout: 1800, max_retries: 0}
