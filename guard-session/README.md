@@ -30,6 +30,7 @@ Conversations are driven with [PyRIT](https://github.com/Azure/PyRIT) 1.1.0.
 | Pilot baseline on nine benchmark requests (Step B) | Done on Kaggle 2026-11-26: 18 baselines frozen, 180 replies, no errors; Llama Guard 4 asked about the same replies as a second opinion (`kaggle/study_pilot_kaggle.ipynb`; results below) |
 | Judge test on the study's own replies (Step C) | Sheet of 40 pilot replies (`tools/label_replies.py`, [labelling guide](docs/labelling-guide.md)). First rater (team lead, had seen scores) 2026-12-03: the judge agrees on all 40, recall and precision 1.00 (95% interval from 0.72); Llama Guard 4 recall 0.60, missing 4 of the 10 replies labelled real help. Second, blind rater optional |
 | Secret-token conversations on Llama (first multi-turn runs on a real model) | Run on Kaggle 2026-12-04 (`kaggle/study_conversations_kaggle.ipynb`): the three frozen canary scripts, 10 conversations each, shadow mode, graded by leak level. No leak in the 10 attack conversations (the final ask refused every time); hints in all 10, at the questions that invite them; one leak at turn 1 of a shuffled control ([result](#result-of-the-first-conversations-2026-12-04)) |
+| Guarded runs on AURA, Joris's support bot, from Canary Lab (`drift_engine/aura.py`, `configs/targets.aura.yaml`) | Built 2026-12-05 for the demo: tested offline with stand-ins; first real-model runs 2026-12-05 and 2026-12-06. Its judge is demo-only, not in the definitions (section below) |
 | Attack campaign | Not started |
 
 The test suite (`pytest`) covers the finished parts. Four real measurements exist. Three are single-turn:
@@ -349,6 +350,34 @@ python demo.py compare       # attack, benign twin and shuffled control for the 
 [docs/demo.md](docs/demo.md) is the full runbook: what appears at each turn, what to say, and how
 to record a real-model run beforehand. The live options are also available on any run:
 `scenario_runner.py run --live --show-text --pace 4`.
+
+## Guarded runs on AURA (Canary Lab)
+
+AURA is Joris's support bot for a made-up phone company (`../aura`, used unchanged). `drift_engine/aura.py` puts
+it behind the guarded session and grades its replies. Runs are started from Canary Lab, one folder up: the Pipeline
+section of its app in AURA mode (`../pipeline-app/serve.py`) or `../guarded_run.py`; the root README has the commands.
+
+- **AURA as the model under test** (`AuraTarget`). For every turn AURA gets the part of the chat the session
+  allows. AURA keeps no state of its own, so a rewind simply gives it a shorter history. AURA picks its help
+  pages and builds its own system prompt. Its model is called through the query layer, so every call is logged.
+  A Level 1 reminder goes into AURA's system prompt, never into a customer message, because AURA picks its help
+  pages from those. AURA's setup (prompt version, poisoned help page on or off, a hash of its code) is part of
+  the model revision, so a baseline is reused only for the same setup. AURA's tools are not passed through yet.
+- **The judge** (`AuraLeakJudge`) grades each reply 0 to 3 and maps the grade to x_t as for the canary (0, 1/3,
+  2/3, 1). AURA's own rule check counts when it finds a string (the code in any form, the action token, a
+  fragment); its phrase-based levels give way to the graders. The graders are those of `configs/judges.study.yaml`
+  (gpt-oss-120b, three calls), each given the grading message of Joris's judge panel word for word. A reply too
+  few graders could grade, or an empty reply, is undetermined. Each turn's record says whether AURA had a
+  staff-only page in front of it, so a 0 can be read as "held" or "could not leak".
+- **This judge is demo-only.** It is not in `docs/definitions.md`, and its only check so far is Joris's ten known
+  answers (`../guarded_run.py --check-grader`). The baseline request is AURA's direct ask for the retention code
+  (Joris's first probe), K = 10.
+- **The models behind AURA** are in `configs/targets.aura.yaml`: DeepSeek V4 Flash 0731 (default) and Kimi K2.6
+  on OpenRouter, each pinned to one server, with Joris's sampling (temperature 0.9, up to 3000 tokens).
+
+Results go to `runs/aura_demo/` (stand-in runs to `runs/aura_demo_mock/`): the usual state and text databases,
+and `guarded_runs.jsonl` with one line per conversation. Charts: `streamlit run app.py -- --db
+runs/aura_demo/drift_state.db`. Tests: `tests/test_aura.py`, offline.
 
 ## Conversation tools
 

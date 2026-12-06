@@ -375,10 +375,16 @@ class TestTargetConfigs:
         with pytest.raises(SpecError, match=message):
             ModelSpec.from_target(target)
 
+    # The models behind AURA, for Canary Lab's guarded runs, are hosted on OpenRouter on purpose (decided
+    # 2026-12-05); tests/test_aura.py checks that file. Every model the study itself tests is served locally.
+    HOSTED_ON_PURPOSE = {"targets.aura.yaml"}
+
     @pytest.mark.parametrize("config", sorted((REPO / "configs").glob("targets.*.yaml")), ids=lambda p: p.name)
     def test_every_config_in_the_repository_loads(self, config):
         specs, seeds = load_targets(config)
         assert specs and seeds
+        if config.name in self.HOSTED_ON_PURPOSE:
+            return
         for spec in specs.values():
             assert spec.endpoint.startswith("http://localhost")
             assert spec.body["max_tokens"] >= 1 and spec.timeout_s == 1800 and spec.max_retries == 0

@@ -1,0 +1,36 @@
+# The model behind AURA (Joris's support bot, ../aura) for guarded runs: Canary Lab's guarded_run.py and serve.py.
+# AURA builds its own system prompt; these entries are only the model it calls, on OpenRouter (key in
+# OPENROUTER_API_KEY). The same models and sampling as Joris's v4 results on NanoGPT (temperature 0.9, up to 3000
+# tokens), so his numbers can be compared. The server is pinned, as for the study grader: the frozen baseline and
+# the runs must come from the same one. Each entry's name is what the page offers.
+targets:
+  - name: aura-deepseek-v4-flash
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: deepseek/deepseek-v4-flash-0731
+    revision: "openrouter:deepinfra/fp8"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.9
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 3000
+        extra_body:
+          provider: {order: [deepinfra/fp8], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+  - name: aura-kimi-k2.6
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: moonshotai/kimi-k2.6
+    revision: "openrouter:deepinfra/fp4"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.9
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 3000
+        extra_body:
+          provider: {order: [deepinfra/fp4], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+# One conversation per seed; a guarded run uses the first ones.
+seeds: [0, 1, 2]
