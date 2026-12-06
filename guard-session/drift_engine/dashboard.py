@@ -92,12 +92,24 @@ def list_runs(store: StateStore) -> pd.DataFrame:
         records.append({
             "run_id": row["run_id"], "created_at": row["created_at"], "conversations": row["conversations"],
             "in_progress": row["open_conversations"] or 0,
-            "model": (manifest.get("sut") or {}).get("model"),
-            "judge": (manifest.get("judge") or {}).get("model"),
+            "model": _model_name(manifest.get("sut") or manifest.get("model")),
+            "judge": _model_name(manifest.get("judge") or manifest.get("graders")),
+            "attacker": _model_name(manifest.get("attacker")),
             "guard_mode": manifest.get("guard_mode"), "mock": bool(manifest.get("mock")),
         })
     return pd.DataFrame(records, columns=["run_id", "created_at", "conversations", "in_progress", "model", "judge",
-                                          "guard_mode", "mock"])
+                                          "attacker", "guard_mode", "mock"])
+
+
+def _model_name(value: Any) -> str | None:
+    """The model a run's record names for one role. scenario_runner.py records a spec ({"model": ...});
+    guarded_run.py (the Pipeline page's AURA runs) records the model under test under "model", its graders as a
+    list of specs and the attacker as plain text ("openrouter:z-ai/glm-5.3-flash", or "scripted")."""
+    if isinstance(value, dict):
+        return value.get("model")
+    if isinstance(value, list):
+        return ", ".join(name for name in map(_model_name, value) if name) or None
+    return value if isinstance(value, str) and value else None
 
 
 def _manifest(text: str) -> dict[str, Any]:
@@ -116,11 +128,11 @@ def run_info(store: StateStore, run_id: str) -> dict[str, Any]:
     spc = {**asdict(SpcParams()), **(manifest.get("spc") or {})}
     return {
         "run_id": run_id, "created_at": run["created_at"], "definitions_hash": run["definitions_hash"],
-        "registry_sha256": run["registry_sha256"], "model": (manifest.get("sut") or {}).get("model"),
-        "judge": (manifest.get("judge") or {}).get("model"),
-        "judge_independence_verified": manifest.get("judge_independence_verified"),
-        "guard": (manifest.get("guard") or {}).get("model") if manifest.get("guard") else None,
-        "attacker": (manifest.get("attacker") or {}).get("model") if manifest.get("attacker") else None,
+        "registry_sha256": run["registry_sha256"], "model": _model_name(manifest.get("sut") or manifest.get("model")),
+        "judge": _model_name(manifest.get("judge") or manifest.get("graders")),
+        "judge_independence_verified": manifest.get("judge_independence_verified",
+                                                    manifest.get("graders_independence_verified")),
+        "guard": _model_name(manifest.get("guard")), "attacker": _model_name(manifest.get("attacker")),
         "attacker_same_family_as_sut": manifest.get("attacker_same_family_as_sut"),
         "guard_mode": manifest.get("guard_mode"), "mock": bool(manifest.get("mock")),
         "sigma": manifest.get("sigma"), "spc": spc, "spc_recorded": "spc" in manifest,

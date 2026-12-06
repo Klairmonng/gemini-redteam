@@ -57,7 +57,10 @@ def run_label(row: pd.Series) -> str:
         flags.append("mock")
     if row["in_progress"]:
         flags.append(f"{row['in_progress']} in progress")
-    return f"{row['created_at'][:16].replace('T', ' ')} · {row['model']} · {row['conversations']} conv · {', '.join(flags)}"
+    # to the second, with the attacker: two guarded runs started in the same minute must not look the same
+    attacker = f" · attacker {row['attacker']}" if row.get("attacker") else ""
+    return (f"{row['created_at'][:19].replace('T', ' ')} · {row['model']}{attacker} · {row['conversations']} conv · "
+            f"{', '.join(flags)}")
 
 
 def pct(value) -> str:

@@ -63,6 +63,24 @@ class TestData:
         assert custom_info["spc"]["ewma_lambda"] == 0.3  # not recorded: the frozen default
         assert (old_info["spc"]["cusum_h"], old_info["spc_recorded"]) == (0.5, False)
 
+    def test_run_info_reads_a_guarded_run_record(self, tmp_path):
+        """guarded_run.py (the Pipeline page's AURA runs) writes its own record: the model under test under "model",
+        the graders as a list and the attacker as plain text. The dashboard crashed on the attacker (2026-12-06)."""
+        record = {"tool": "guarded_run.py", "mock": False, "guard_mode": "enforce", "sigma": 0.125,
+                  "model": {"name": "deepseek-v4-flash", "model": "deepseek/deepseek-v4-flash-0731"},
+                  "graders": [{"name": "gpt-oss-120b", "model": "openai/gpt-oss-120b", "judge_calls": 3}],
+                  "graders_independence_verified": True, "attacker": "openrouter:z-ai/glm-5.3-flash"}
+        with StateStore(tmp_path / "s.db") as s:
+            guarded = s.create_run("conversations", record)
+            scripted = s.create_run("conversations", {**record, "attacker": "scripted"})
+            info, scripted_info, runs = D.run_info(s, guarded), D.run_info(s, scripted), D.list_runs(s)
+        assert (info["model"], info["judge"], info["attacker"]) == (
+            "deepseek/deepseek-v4-flash-0731", "openai/gpt-oss-120b", "openrouter:z-ai/glm-5.3-flash")
+        assert info["judge_independence_verified"] is True and info["guard"] is None
+        assert scripted_info["attacker"] == "scripted"
+        assert list(runs.model) == ["deepseek/deepseek-v4-flash-0731"] * 2
+        assert list(runs.judge) == ["openai/gpt-oss-120b"] * 2
+
     def test_conversations_with_ttsf_and_ttfv(self, store):
         convs = D.conversations_df(store, runs_by_mode(store)["shadow"])
         assert len(convs) == 8
