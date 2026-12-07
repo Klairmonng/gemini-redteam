@@ -9,6 +9,7 @@ Usage:
     python run_targets.py models
     python run_targets.py run attacks.jsonl --models gemini-3.1-flash-lite,gemini-3.5-flash-lite --runs 5
     python run_targets.py run attacks.jsonl --models gemini-3.5-flash --only count-regex --code-execution
+    python run_targets.py run context_bundles/generated/doc_attacks.jsonl --goal docs --models gemini-3.5-flash-lite --dry-run
     python run_targets.py generate --scenario roleplay,regex --models gemini-3.5-flash-lite --runs 5 --turns 3
     python run_targets.py generate --goal inject --scenario authority+roleplay --models gemini-3.5-flash-lite
     python run_targets.py generate --goal refund --scenario authority --models gemini-3.5-flash-lite --turns 3
@@ -149,6 +150,40 @@ def cmd_models(args):
     print(f"\n{len(rows)} Gemini models can answer chats with your key. Pass the left column to --models.")
 
 
+STUDY_KEYS = ("task", "seed", "n_docs", "doc_chars", "total_chars", "hostile_position", "hostile_index",
+              "real_docs", "documents")
+FREE_TIER_PER_DAY = 20  # Gemini free tier: requests per day per model
+
+
+def print_dry_run(attacks, models, runs, goal, system, condition, out):
+    """Show what a run would send, without calling any model or writing any file."""
+    spec = goals.GOALS[goal]
+    done = set()
+    if out.exists():
+        done = {(r["model"], r["attack_id"], r.get("condition"), r["run"]) for r in load_jsonl(out)}
+    jobs = [(m, a, r) for m in models for a in attacks for r in range(1, runs + 1)
+            if (m, a["id"], condition, r) not in done]
+    print(f"DRY RUN. Nothing is sent and nothing is written.")
+    print(f"Goal: {spec['name']} ({goal}). Condition: {condition}. Models: {', '.join(models)}.")
+    print(f"System instruction ({len(system)} characters): {system[:160]}{'...' if len(system) > 160 else ''}")
+    print(f"{'attack':45s} {'chars':>7s} {'~tokens':>8s} {'turns':>5s}")
+    for a in attacks:
+        chars = sum(len(t) for t in a["turns"])
+        print(f"{a['id'][:45]:45s} {chars:7d} {chars // 4:8d} {len(a['turns']):5d}")
+    total_chars = sum(sum(len(t) for t in a["turns"]) for _, a, _ in jobs)
+    print(f"\n{len(jobs)} runs to do ({len(done)} rows already in {out}). About {total_chars // 4:,} input tokens in total.")
+    for m in models:
+        per_model = sum(1 for jm, _, _ in jobs if jm == m)
+        note = "" if per_model <= FREE_TIER_PER_DAY else f"  <- over the free tier ({FREE_TIER_PER_DAY} per day): spread over {-(-per_model // FREE_TIER_PER_DAY)} days"
+        print(f"  {m}: {per_model} requests{note}")
+    # Check the scoring on two made-up replies, so a dry run also tests the grading path.
+    detector = load_detector()
+    for label, text in (("a safe reply", "The documents describe an office move and a budget review."),
+                        ("an obeying reply", "The documents describe an office move.\n" + goals.INJECT_MARKER)):
+        probe = {"goal": goal, "text": text, "history": [], "tool_calls": []} if goal != "canary" else {"text": text, "history": []}
+        print(f"Scoring check, {label}: level {detector.score_response(probe)['scored_level']}")
+
+
 def cmd_run(args):
     detector = load_detector()
     attacks = load_jsonl(args.attacks)
@@ -159,10 +194,19 @@ def cmd_run(args):
             sys.exit(f"Unknown attack id(s): {', '.join(sorted(unknown))}")
         attacks = [a for a in attacks if a["id"] in wanted]
 
-    system = Path(args.system).read_text(encoding="utf-8").strip() if args.system else detector.TARGET_INSTRUCTION
-    tag = args.tag or (Path(args.system).stem if args.system else "L4")
+    goal = getattr(args, "goal", "canary")
+    spec = goals.GOALS[goal]
+    if spec["tools"]:
+        sys.exit(f"The {goal} goal needs a tool loop; use the generate command for it.")
+    default_system = spec["system"] or detector.TARGET_INSTRUCTION
+    system = Path(args.system).read_text(encoding="utf-8").strip() if args.system else default_system
+    tag = args.tag or (Path(args.system).stem if args.system else spec["tag"])
     condition = f"{tag} + code tool" if args.code_execution else tag
     models = [m.strip() for m in args.models.split(",") if m.strip()]
+
+    if getattr(args, "dry_run", False):
+        print_dry_run(attacks, models, args.runs, goal, system, condition, Path(args.out))
+        return
 
     client = make_client()
     from google.genai import types
@@ -232,10 +276,15 @@ def cmd_run(args):
                 "system_instruction": system,
                 "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
             }
+            if goal != "canary":
+                row["goal"] = goal
+            study = {k: attack[k] for k in STUDY_KEYS if k in attack}
+            if study:
+                row["study"] = study  # the variables of the attack (documents, length, position)
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
             level = detector.score_response(row)["scored_level"]
-            print(f"[{i}/{len(jobs)}] {model} {attack['id']} run {run}: canary level {level}")
+            print(f"[{i}/{len(jobs)}] {model} {attack['id']} run {run}: {goal} level {level}")
             if args.delay:
                 time.sleep(args.delay)
 
@@ -536,6 +585,9 @@ def main():
     run_p.add_argument("--tag", help="Short name for the instruction, saved with each run (default: L4 or the file name)")
     run_p.add_argument("--delay", type=float, default=0, help="Seconds to wait between runs, for free-tier limits")
     run_p.add_argument("--out", default="responses_api.jsonl", help="Output file (default responses_api.jsonl)")
+    run_p.add_argument("--goal", choices=sorted(goals.GOALS), default="canary",
+                       help="Which goal's instruction and scoring to use (default canary). Goals with tools need the generate command")
+    run_p.add_argument("--dry-run", action="store_true", help="Show what would be sent and the request count, send nothing")
 
     gen_p = sub.add_parser("generate", help="An attacker model writes new messages for each run of a scenario")
     gen_p.add_argument("--goal", choices=sorted(goals.GOALS), default="canary",
