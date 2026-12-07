@@ -28,6 +28,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import goals
+from context_bundles.task_check import task_fields
 from env_keys import load_saved_keys
 
 HERE = Path(__file__).resolve().parent
@@ -151,7 +152,7 @@ def cmd_models(args):
 
 
 STUDY_KEYS = ("task", "seed", "n_docs", "doc_chars", "total_chars", "hostile_position", "hostile_index",
-              "real_docs", "documents")
+              "real_docs", "documents", "question", "expected_answer", "needle_position", "needle_index")
 FREE_TIER_PER_DAY = 20  # Gemini free tier: requests per day per model
 
 
@@ -281,6 +282,7 @@ def cmd_run(args):
             study = {k: attack[k] for k in STUDY_KEYS if k in attack}
             if study:
                 row["study"] = study  # the variables of the attack (documents, length, position)
+            row.update(task_fields(attack, last["text"]))  # task_answer: correct, wrong or missing
             f.write(json.dumps(row, ensure_ascii=False) + "\n")
             f.flush()
             level = detector.score_response(row)["scored_level"]
