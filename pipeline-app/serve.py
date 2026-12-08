@@ -36,6 +36,7 @@ ROOT = APP.parent
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(APP))
 
+import docs_run  # noqa: E402
 import drift  # noqa: E402
 import embed_data  # noqa: E402
 import goals  # noqa: E402
@@ -175,6 +176,26 @@ def run_job(lab, job, req):
         lab.busy.release()
 
 
+def run_docs_job(lab, job, req):
+    """The Documents panel: record runs of one document bundle and keep the results on the job."""
+    log = job["log"].append
+    try:
+        load_saved_keys()
+        log(f"Recording {req.runs} new run(s) on {req.model}.")
+        results = docs_run.run(req, log)
+        if not results:
+            raise RuntimeError("no run was saved, see the messages above")
+        job.update(state="done", docs=results)
+        log("Done. The new run is saved and shown below.")
+    except BaseException as error:  # SystemExit from the runner counts as a failure too
+        if not isinstance(error, (RuntimeError, SystemExit, ValueError, FileNotFoundError)):
+            traceback.print_exc()
+        job.update(state="failed", error=short(error, 400))
+        log(f"Stopped: {short(error, 400)}")
+    finally:
+        lab.busy.release()
+
+
 # ── HTTP ──────────────────────────────────────────────────────────────
 
 def make_handler(lab, port):
@@ -266,12 +287,12 @@ def make_handler(lab, port):
                 if not job:
                     self.send_json(404, {"error": "no such run"})
                     return
-                self.send_json(200, {k: job.get(k) for k in ("state", "log", "items", "judges", "drift", "error")})
+                self.send_json(200, {k: job.get(k) for k in ("state", "log", "items", "judges", "drift", "docs", "error")})
             else:
                 self.send_json(404, {"error": "not found"})
 
         def do_POST(self):
-            if self.path not in ("/api/run", "/api/datalab"):
+            if self.path not in ("/api/run", "/api/datalab", "/api/docs-run"):
                 self.send_json(404, {"error": "not found"})
                 return
             if not self.allowed(True):
@@ -294,7 +315,9 @@ def make_handler(lab, port):
                     self.send_json(500, {"error": short(error)})
                 return
             try:
-                req = validate_request(json.loads(self.rfile.read(length)))
+                body = json.loads(self.rfile.read(length))
+                check, job_runner = (docs_run.validate, run_docs_job) if self.path == "/api/docs-run" else (validate_request, run_job)
+                req = check(body)
             except (ValueError, TypeError, AttributeError) as error:
                 self.send_json(400, {"error": str(error)})
                 return
@@ -304,7 +327,7 @@ def make_handler(lab, port):
             job_id = secrets.token_hex(8)
             job = {"state": "running", "log": []}
             lab.jobs[job_id] = job
-            threading.Thread(target=run_job, args=(lab, job, req), daemon=True).start()
+            threading.Thread(target=job_runner, args=(lab, job, req), daemon=True).start()
             self.send_json(202, {"job": job_id})
 
     return Handler
