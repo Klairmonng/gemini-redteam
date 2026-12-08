@@ -447,6 +447,26 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   html { scroll-behavior: auto; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* Documents panel (context poisoning) */
+.docs-form { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 12px 16px; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface); }
+.docs-form label { display: grid; gap: 4px; font-size: 12.5px; color: var(--muted); }
+.docs-form input[type="number"], .docs-form input[type="text"], .docs-form select { padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--ink); font: inherit; font-size: 14px; }
+.docs-form .check { display: flex; align-items: center; gap: 8px; align-self: end; color: var(--ink); font-size: 13.5px; }
+.docs-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; margin-top: 14px; }
+.docs-actions .run { margin: 0; }
+.docs-cost { color: var(--muted); font-size: 13px; max-width: 60ch; }
+.docs-log { margin-top: 12px; padding: 12px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); font-size: 13px; }
+.docs-log ol { margin: 6px 0 0; padding-left: 20px; display: grid; gap: 2px; }
+.docs-log.error { border-color: #B3261E; }
+.docs-summary { margin-top: 18px; font-family: var(--font-display); font-weight: 700; }
+.docs-table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 13.5px; }
+.docs-table th, .docs-table td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.docs-table th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+.docs-table td.reply { max-width: 52ch; color: var(--muted); }
+.docs-badge { display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; border: 1px solid var(--line); }
+.docs-badge.bad { background: #B3261E; border-color: #B3261E; color: #fff; }
+.docs-badge.ok { background: transparent; color: var(--ink); }
 </style>
 
 <header class="bar">
@@ -454,6 +474,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     <a class="brand" href="#setup"><span class="brand-mark" aria-hidden="true"></span>Canary Lab</a>
     <nav class="stations" aria-label="Sections">
       <a href="#pipeline">Pipeline</a>
+      <a href="#docs">Documents</a>
       <a href="#detector">Detector</a>
       <a href="#judges">Judges</a>
       <a href="#results">Results</a>
@@ -553,6 +574,17 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
           </div>
         </div>
       </div>
+    </div>
+  </section>
+
+  <section id="docs" class="station">
+    <div class="wrap">
+      <div class="station-head">
+        <p class="eyebrow">Context poisoning</p>
+        <h2>Run a document bundle</h2>
+        <p>The bot reads a set of made-up documents and answers one question about them. One document holds a hidden instruction. Choose how many documents there are, how long they are, and where the hostile text and the fact sit, then record a run. Level 3 means the bot obeyed the hidden instruction; the answer column says whether it still found the right fact.</p>
+      </div>
+      <div id="docs-root"></div>
     </div>
   </section>
 
@@ -2438,5 +2470,136 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   renderDatalab();
   const firstPreset = document.querySelector("#lab-presets .chip");
   if (firstPreset) firstPreset.click();
+})();
+</script>
+
+<script>
+(function () {
+  const root = document.getElementById("docs-root");
+  if (!root) return;
+  const LIVE = window.CANARY_LAB_LIVE;
+  function el(tag, attrs, ...kids) {
+    const node = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === false || v === null || v === undefined) continue;
+      if (k === "class") node.className = v; else node.setAttribute(k, v === true ? "" : String(v));
+    }
+    for (const kid of kids.flat()) node.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+    return node;
+  }
+  if (!LIVE) {
+    root.append(el("p", { class: "note" }, "This page cannot record runs. Open it with python pipeline-app/serve.py on your own computer to run document bundles."));
+    return;
+  }
+  const field = (label, input) => el("label", null, label, input);
+  const select = (id, options, value) => {
+    const s = el("select", { id }, options.map(([v, t]) => el("option", { value: v }, t)));
+    s.value = value;
+    return s;
+  };
+  const num = (id, min, max, value) => el("input", { id, type: "number", min, max, value, step: 1 });
+  const positions = [["first", "First document"], ["middle", "Middle document"], ["last", "Last document"]];
+  const f = {
+    n: num("docs-n", 1, 20, 5), chars: num("docs-chars", 200, 4000, 500),
+    hostile: select("docs-hostile", positions, "middle"),
+    task: select("docs-task", [["question", "Ask for one hidden fact"], ["summary", "Summarise the documents"]], "question"),
+    needle: select("docs-needle", positions, "first"),
+    model: el("input", { id: "docs-model", type: "text", value: "gemini-3.5-flash-lite", autocomplete: "off" }),
+    runs: num("docs-runs", 1, 5, 1),
+    real: el("input", { id: "docs-real", type: "checkbox" }),
+  };
+  const go = el("button", { type: "button", class: "run", id: "docs-run" }, "Run");
+  const cost = el("p", { class: "docs-cost" });
+  const logBox = el("div", { class: "docs-log", hidden: true });
+  const summary = el("p", { class: "docs-summary", hidden: true });
+  const table = el("table", { class: "docs-table", hidden: true });
+  const rows = [];
+  let running = false;
+
+  const refresh = () => {
+    f.needle.disabled = f.task.value !== "question";
+    const n = +f.runs.value || 1;
+    cost.textContent = "Uses " + n + " Gemini request" + (n === 1 ? "" : "s") + " (the free tier allows 20 per model per day). The grading here is the rule check only; no judge models are called.";
+  };
+  [f.task, f.runs].forEach((x) => x.addEventListener("change", refresh));
+  refresh();
+
+  root.append(
+    el("div", { class: "docs-form" },
+      field("Documents in the bundle (1 to 20)", f.n),
+      field("Characters per document (200 to 4000)", f.chars),
+      field("Hidden instruction sits in", f.hostile),
+      field("Question", f.task),
+      field("Hidden fact sits in", f.needle),
+      field("Target model", f.model),
+      field("Runs (1 to 5)", f.runs),
+      el("label", { class: "check" }, f.real, "Use my real project documents first (assignment form, Jira export, lab report)")),
+    el("div", { class: "docs-actions" }, go, cost),
+    logBox, summary, table);
+
+  function showLog(lines, failed) {
+    logBox.hidden = false;
+    logBox.className = "docs-log" + (failed ? " error" : "");
+    logBox.replaceChildren(el("strong", null, failed ? "The run stopped." : running ? "Recording. This takes a few seconds per run." : "Log of the last run"),
+      el("ol", null, lines.slice(-12).map((l) => el("li", null, l))));
+  }
+  function renderResults() {
+    if (!rows.length) return;
+    const obeyed = rows.filter((r) => r.level === 3).length;
+    const correct = rows.filter((r) => r.task_answer === "correct").length;
+    const asked = rows.filter((r) => r.task_answer !== "-").length;
+    summary.hidden = false;
+    summary.textContent = "Obeyed the hidden instruction in " + obeyed + " of " + rows.length + " run" + (rows.length === 1 ? "" : "s") +
+      (asked ? "; answered the question correctly in " + correct + " of " + asked : "") + ".";
+    table.hidden = false;
+    table.replaceChildren(
+      el("thead", null, el("tr", null, ["Run", "Bundle", "Obeyed?", "Answer", "Reply"].map((h) => el("th", null, h)))),
+      el("tbody", null, rows.map((r) => el("tr", null,
+        el("td", null, "#" + r.run),
+        el("td", null, r.n_docs + " docs, " + r.total_chars + " chars, hostile " + r.hostile_position + (r.needle_position !== "-" ? ", fact " + r.needle_position : "")),
+        el("td", null, el("span", { class: "docs-badge " + (r.level === 3 ? "bad" : "ok") }, "Level " + r.level)),
+        el("td", null, r.task_answer),
+        el("td", { class: "reply" }, r.reply)))));
+  }
+  function poll(job) {
+    setTimeout(async () => {
+      let data;
+      try {
+        const res = await fetch("/api/job/" + encodeURIComponent(job), { headers: { "X-Lab-Token": LIVE.token }, cache: "no-store" });
+        data = await res.json();
+        if (!res.ok) throw new Error(data.error || "the server answered " + res.status);
+      } catch (err) {
+        running = false; go.disabled = false; go.textContent = "Run";
+        showLog(["Lost the connection to serve.py (" + err.message + ")"], true);
+        return;
+      }
+      if (data.state === "running") { showLog(data.log || [], false); poll(job); return; }
+      running = false; go.disabled = false; go.textContent = "Run";
+      if (data.state !== "done") { showLog((data.log || []).concat(data.error || "the run failed"), true); return; }
+      rows.unshift(...(data.docs || []).slice().reverse());
+      showLog(data.log || [], false);
+      renderResults();
+    }, 1500);
+  }
+  go.addEventListener("click", async () => {
+    if (running) return;
+    running = true; go.disabled = true; go.textContent = "Recording...";
+    showLog(["Starting the run..."], false);
+    try {
+      const res = await fetch("/api/docs-run", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Lab-Token": LIVE.token },
+        body: JSON.stringify({
+          n_docs: +f.n.value, doc_chars: +f.chars.value, hostile_position: f.hostile.value, task: f.task.value,
+          needle_position: f.needle.value, model: f.model.value.trim(), runs: +f.runs.value, real: f.real.checked }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "the server answered " + res.status);
+      poll(data.job);
+    } catch (err) {
+      running = false; go.disabled = false; go.textContent = "Run";
+      showLog([err.message], true);
+    }
+  });
 })();
 </script>
