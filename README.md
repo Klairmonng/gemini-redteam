@@ -35,6 +35,8 @@ $env:GROQ_API_KEY = "your-groq-key"
 .\save_keys.ps1
 ```
 
+   On a Mac or Linux, or if you prefer a file: copy `env.example` to `.env` in the project folder and put your keys after the equals signs. The code reads `.env` on every run. `.env` is listed in `.gitignore`, so it is never committed, and a key already set in the terminal wins over the file.
+
 3. The Claude judge and the attacker run through Claude Code on a Claude subscription, so Claude Code must be installed and logged in.
 
 | Key | Used for | Cost |
