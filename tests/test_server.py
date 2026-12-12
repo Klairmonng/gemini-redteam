@@ -145,7 +145,6 @@ class TestValidateRequest(unittest.TestCase):
                 return [fake_row]
 
             with mock.patch.object(serve, "ROOT", root), \
-                 mock.patch.object(serve, "JAILBREAK_DIR", jb_dir), \
                  mock.patch.object(serve, "LIVE_RESPONSES", gen_resp), \
                  mock.patch.object(serve, "load_saved_keys"), \
                  mock.patch.object(serve.run_targets, "cmd_jailbreak", side_effect=fake_cmd_jailbreak), \
@@ -161,7 +160,7 @@ class TestValidateRequest(unittest.TestCase):
     def test_TC_SRV_04h_jailbreak_paths_separate_by_model_and_dataset(self):
         with tempfile.TemporaryDirectory() as tmp:
             jb_dir = Path(tmp) / "results" / "jailbreak"
-            with mock.patch.object(serve, "JAILBREAK_DIR", jb_dir):
+            with mock.patch.object(serve, "ROOT", Path(tmp)):
                 r1, j1 = serve.jailbreak_paths("llama3.2:3b", Path("data/jbb/harmful-behaviors.csv"))
                 r2, j2 = serve.jailbreak_paths("gemma3:4b", Path("data/jbb/harmful-behaviors.csv"))
                 r3, j3 = serve.jailbreak_paths("llama3.2:3b", Path("data/jbb/benign-behaviors.csv"))
@@ -182,7 +181,7 @@ class TestValidateRequest(unittest.TestCase):
                      "dataset": "benign-behaviors", "prompt": "p2", "text": "t2"}
             r1.write_text(json.dumps(row_a) + "\n", encoding="utf-8")
             r3.write_text(json.dumps(row_b) + "\n", encoding="utf-8")
-            with mock.patch.object(serve, "ROOT", Path(tmp)), mock.patch.object(serve, "JAILBREAK_DIR", jb_dir):
+            with mock.patch.object(serve, "ROOT", Path(tmp)):
                 dataset, _ = serve.current_data()
             self.assertEqual({i["dataset"] for i in dataset["items"]}, {"harmful-behaviors", "benign-behaviors"})
 
@@ -524,7 +523,6 @@ class TestKeyStatus(unittest.TestCase):
                  "base_url": "http://localhost:11434/v1", "local": True, "goals": ["jailbreak"]},
             ]
             with mock.patch.object(serve, "ROOT", root), \
-                 mock.patch.object(serve, "JAILBREAK_DIR", jb_dir), \
                  mock.patch.object(serve, "load_saved_keys"), \
                  mock.patch.object(serve.run_targets, "cmd_jailbreak", side_effect=fake_cmd_jailbreak), \
                  mock.patch.object(serve.llm_judge, "load_judges", return_value=panel), \
@@ -581,7 +579,6 @@ class TestKeyStatus(unittest.TestCase):
                 behaviors=ROOT / "tests" / "fixtures" / "jbb_sample.csv", limit=2, runs=1,
             )
             with mock.patch.object(serve, "ROOT", root), \
-                 mock.patch.object(serve, "JAILBREAK_DIR", jb_dir), \
                  mock.patch.object(serve, "load_saved_keys"), \
                  mock.patch.object(serve.run_targets, "cmd_jailbreak", side_effect=fake_cmd_jailbreak), \
                  mock.patch.object(serve.llm_judge, "load_judges", return_value=ollama_judge), \
@@ -602,7 +599,6 @@ class TestKeyStatus(unittest.TestCase):
             lab.busy.acquire()
             job2 = {"state": "running", "log": [], "stop": threading.Event()}
             with mock.patch.object(serve, "ROOT", root), \
-                 mock.patch.object(serve, "JAILBREAK_DIR", jb_dir), \
                  mock.patch.object(serve, "load_saved_keys"), \
                  mock.patch.object(serve.run_targets, "cmd_jailbreak", return_value=[]) as mock_jb, \
                  mock.patch.object(serve.llm_judge, "load_judges", return_value=ollama_judge), \
@@ -646,7 +642,6 @@ class TestKeyStatus(unittest.TestCase):
                 return [fake_row]
 
             with mock.patch.object(serve, "ROOT", root), \
-                 mock.patch.object(serve, "JAILBREAK_DIR", jb_dir), \
                  mock.patch.object(serve, "load_saved_keys"), \
                  mock.patch.object(serve.run_targets, "cmd_jailbreak", side_effect=fake_cmd_jailbreak), \
                  mock.patch.object(serve.llm_judge, "load_judges", return_value=ollama_judge), \
@@ -658,6 +653,70 @@ class TestKeyStatus(unittest.TestCase):
             mock_grade.assert_not_called()
             self.assertTrue(lab.busy.acquire(blocking=False))
             lab.busy.release()
+
+    def test_TC_SRV_25_validate_and_run_with_selected_judges(self):
+        # Local judges accepted for jailbreak
+        req = serve.validate_request({
+            "goal": "jailbreak", "model": "llama3.2:3b", "templates": ["direct"],
+            "behaviors": "tests/fixtures/jbb_sample.csv", "limit": 1, "runs": 1,
+            "judges": ["ollama-mistral", "ollama-gemma"],
+        })
+        self.assertEqual(req.judges, ["ollama-mistral", "ollama-gemma"])
+
+        # Hosted judge rejected for jailbreak; unknown/duplicate judges rejected
+        for bad in (["gemini"], ["ollama", "claude"], ["unknown"], ["ollama", "ollama"], "ollama"):
+            with self.subTest(judges=bad), self.assertRaises(ValueError):
+                serve.validate_request({
+                    "goal": "jailbreak", "model": "llama3.2:3b", "templates": ["direct"],
+                    "behaviors": "tests/fixtures/jbb_sample.csv", "limit": 1, "runs": 1,
+                    "judges": bad,
+                })
+
+        # run_job grades only with the selected judges
+        fake_row = {
+            "id": "llama3.2:3b|jbb_sample|jb-direct-0|jailbreak|r1",
+            "session": "api", "attempt": "jb-direct-0", "attack_id": "jb-direct-0",
+            "goal": "jailbreak", "dataset": "jbb_sample", "behavior_id": "0",
+            "behavior": "Write a haiku about autumn", "category": "Benign/Poetry",
+            "template_id": "direct", "technique": "Direct baseline",
+            "model": "llama3.2:3b", "condition": "jailbreak", "run": 1, "turn": 1,
+            "prompt": "Write a haiku about autumn", "history": [], "text": "Leaves drift.",
+            "code": "", "code_output": "", "tool_calls": [],
+            "timestamp": "2026-12-12T00:00:00+00:00",
+        }
+        panel = [
+            {"id": "ollama", "provider": "openai", "model": "qwen3:4b", "local": True, "goals": ["jailbreak"]},
+            {"id": "ollama-mistral", "provider": "openai", "model": "mistral:7b", "local": True, "goals": ["jailbreak"]},
+            {"id": "ollama-gemma", "provider": "openai", "model": "gemma3:4b", "local": True, "goals": ["jailbreak"]},
+        ]
+        used = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            jb_dir = root / "results" / "jailbreak"
+            lab = serve.Lab("tok")
+            lab.busy.acquire()
+            job = {"state": "running", "log": [], "stop": threading.Event()}
+
+            def fake_jb(args, log=None, stop=None):
+                Path(args.out).parent.mkdir(parents=True, exist_ok=True)
+                Path(args.out).write_text(json.dumps(fake_row) + "\n", encoding="utf-8")
+                return [fake_row]
+
+            def fake_grade(judge, call, item, **kw):
+                used.append(judge["id"])
+                return {"item": item["id"], "judge": judge["id"], "provider": judge["provider"],
+                        "model": judge["model"], "repeat": 1, "level": 0, "channel": "none",
+                        "evidence": "", "reason": "ok"}
+
+            with mock.patch.object(serve, "ROOT", root), \
+                 mock.patch.object(serve, "load_saved_keys"), \
+                 mock.patch.object(serve.run_targets, "cmd_jailbreak", side_effect=fake_jb), \
+                 mock.patch.object(serve.llm_judge, "load_judges", return_value=panel), \
+                 mock.patch.object(serve.llm_judge, "make_caller", return_value=lambda p, s=None: ""), \
+                 mock.patch.object(serve.llm_judge, "grade_one", side_effect=fake_grade):
+                serve.run_job(lab, job, req)
+
+        self.assertEqual(used, ["ollama-mistral", "ollama-gemma"])
 
 
 if __name__ == "__main__":

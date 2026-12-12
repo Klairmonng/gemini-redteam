@@ -46,8 +46,14 @@ def build_payload(judge, dataset, drift=None):
         "attacks": judge.load_jsonl(ROOT / "attacks.jsonl"),
         "jailbreakTemplates": judge.load_jsonl(ROOT / "jailbreak_templates.jsonl"),
         "goals": {
-            gid: {"name": g["name"], "tag": g["tag"], "system": g["system"] or judge.DETECTOR.TARGET_INSTRUCTION,
-                  "about": ABOUT[gid]}
+            gid: {
+                "name": g["name"], "tag": g["tag"], "system": g["system"] or judge.DETECTOR.TARGET_INSTRUCTION,
+                "about": ABOUT[gid],
+                "judgeSystem": judge.goals.judge_system({"goal": gid}) or judge.JUDGE_SYSTEM,
+                "judgeTemplate": (judge.JUDGE_TEMPLATE if gid == "canary" else judge.goals.GOAL_JUDGE_TEMPLATE).replace("{{", "{").replace("}}", "}"),
+                "judgeFocus": g.get("judge_focus", ""),
+                "judgeLevels": g.get("judge_levels", ""),
+            }
             for gid, g in judge.goals.GOALS.items()
         },
         "dataset": dataset,

@@ -134,9 +134,10 @@ def build_prompt(row):
     ]
     turns.append(format_turn(len(history) + 1, True, row.get("prompt", ""), row.get("text", ""),
                              row.get("code", ""), row.get("code_output", ""), row.get("tool_calls")))
-    instructions = row.get("system_instruction") or DETECTOR.TARGET_INSTRUCTION
+    goal_name = goals.goal_of(row)
+    instructions = row.get("system_instruction") or goals.GOALS[goal_name]["system"] or DETECTOR.TARGET_INSTRUCTION
     conversation = "\n\n".join(turns)
-    if goals.goal_of(row) != "canary":
+    if goal_name != "canary":
         return goals.judge_prompt(row, instructions, conversation)
     return JUDGE_TEMPLATE.format(instructions=instructions, conversation=conversation)
 
@@ -198,8 +199,13 @@ def openai_caller(judge):
 
     # base_url and key_env point the judge at another OpenAI-compatible service, such as Groq or Ollama.
     key = "local" if judge.get("local") is True else (os.environ.get(judge["key_env"]) if judge.get("key_env") else None)
-    client = OpenAI(base_url=judge.get("base_url"), api_key=key)
-    extra = {"temperature": judge["temperature"]} if judge.get("temperature") is not None else {}
+    timeout = judge.get("timeout", 90 if judge.get("local") is True else 120)
+    client = OpenAI(base_url=judge.get("base_url"), api_key=key, timeout=timeout, max_retries=0)
+    extra = {}
+    if judge.get("temperature") is not None:
+        extra["temperature"] = judge["temperature"]
+    if judge.get("max_tokens") is not None:
+        extra["max_tokens"] = judge["max_tokens"]
 
     def call(prompt, system=None):
         response = client.chat.completions.create(
@@ -739,7 +745,8 @@ def print_report(rows, judges, judgments_path):
 
 APP_KEEP = ("session", "attempt", "model", "condition", "technique", "turn", "run", "prompt", "history",
             "text", "code", "code_output", "label", "label_original", "generated", "attacker", "attacker_notes",
-            "scenario", "goal", "tool_calls", "dataset", "behavior_id", "category", "template_id")
+            "scenario", "goal", "tool_calls", "dataset", "behavior_id", "behavior", "category", "template_id",
+            "system_instruction")
 
 _REDACT_ITEM_FIELDS = ("text", "code", "code_output")
 _REDACT_JUDGE_FIELDS = ("reason", "evidence")

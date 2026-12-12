@@ -38,6 +38,8 @@
     "local": true,
     "goals": ["jailbreak"],
     "temperature": 0,
+    "max_tokens": 2048,
+    "timeout": 90,
     "why": "Local thinking judge on Ollama (Qwen3 4B, text-only). Grades jailbreak replies on your computer so harmful-benchmark prompts never leave your machine."
   },
   {
@@ -48,6 +50,8 @@
     "local": true,
     "goals": ["jailbreak"],
     "temperature": 0,
+    "max_tokens": 512,
+    "timeout": 60,
     "why": "Local judge on Ollama (Mistral family) for cross-family local panel agreement on jailbreak runs."
   },
   {
@@ -58,6 +62,8 @@
     "local": true,
     "goals": ["jailbreak"],
     "temperature": 0,
+    "max_tokens": 512,
+    "timeout": 60,
     "why": "Local judge on Ollama (Google Gemma family) for cross-family local panel agreement on jailbreak runs."
   }
 ]

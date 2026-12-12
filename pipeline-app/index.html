@@ -954,6 +954,10 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       const turns = +((document.getElementById("live-turns") || {}).value || 3);
       payload = { goal: state.goal, scenarios: defs.map((d) => d.id), model: liveModel(), runs, turns };
     }
+    const selectedJudges = judgeList()
+      .filter((j) => j.kind === "llm" && state.judges.includes(j.id) && isJudgeAllowedForGoal(state.goal, j))
+      .map((j) => j.id);
+    if (selectedJudges.length) payload.judges = selectedJudges;
     Object.assign(live, { running: true, job: null, stopping: false, log: ["Starting the run..."], error: null });
     renderPipeline(false);
     try {
@@ -1613,7 +1617,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     if (wasJailbreak !== (id === "jailbreak")) {
       state.attacks = [];
       const allowed = judgeList().filter((j) => isJudgeAllowedForGoal(id, j));
-      state.judges = allowed.filter((j) => j.available).map((j) => j.id);
+      state.judges = allowed.filter((j) => j.available || (LIVE && id === "jailbreak" && j.local)).map((j) => j.id);
     }
     state.pos = 0;
     renderPalette();
@@ -1727,10 +1731,8 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
           : j.name + " is configured for jailbreak runs only.");
         return;
       }
-      if (!j.available) {
-        setStatus(LIVE && state.goal === "jailbreak" && j.local
-          ? j.name + " has no saved jailbreak grades yet — it will grade automatically when you click Run live."
-          : j.name + " has not graded this data yet. Run llm_judge.py, then load app_results.json under Results.");
+      if (!j.available && !LIVE) {
+        setStatus(j.name + " has not graded this data yet. Run llm_judge.py, then load app_results.json under Results.");
         return;
       }
       state.judges = state.judges.includes(value) ? state.judges.filter((x) => x !== value) : state.judges.concat(value);
@@ -1793,7 +1795,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
 
   /* ---------- Pipeline ---------- */
   function evaluate(item) {
-    const active = judgeList().filter((j) => state.judges.includes(j.id) && j.available && isJudgeAllowedForGoal(item.goal, j));
+    const active = judgeList().filter((j) => state.judges.includes(j.id) && (j.available || LIVE) && isJudgeAllowedForGoal(item.goal, j));
     const ruleChecks = new Set();
     active.filter((j) => j.kind === "rules").forEach((j) => j.checks.forEach((c) => ruleChecks.add(c)));
     const rule = ruleChecks.size ? scoreResponse(item, ruleChecks) : null;
@@ -1958,7 +1960,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       else out.append(badge(res.level), el("span", { class: "why" }, j.kind === "rules" ? ruleReason(res) : res.reason || LEVEL_NAMES[res.level]));
       const remove = el("button", { type: "button", class: "remove", "aria-label": "Remove " + j.name }, "×");
       remove.addEventListener("click", () => { state.judges = state.judges.filter((x) => x !== id); renderPipeline(false); });
-      rows.push(el("div", { class: "judge-row" }, el("span", { class: "block judge" }, j.kind === "llm" ? el("span", { class: "tag" }, "LLM") : null, j.name), out, remove));
+      rows.push(el("div", { class: "judge-row" }, el("span", { class: "block judge" }, j.kind === "llm" ? el("span", { class: "tag" }, j.local ? "Local" : "LLM") : null, j.name), out, remove));
     }
     if (ev && ev.llmLevels.length) rows.push(el("p", { class: "panel-line" }, "LLM panel: " + ev.llmLevels.join(", ") + " → median " + ev.panel));
     rack.replaceChildren(...rows);
@@ -2165,17 +2167,28 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   for (const r of document.querySelectorAll('input[name="label-set"]')) r.addEventListener("change", () => { state.labelSet = r.value; renderValidation(); });
 
   /* ---------- Judges ---------- */
-  function formatTurn(n, last, user, text, code, output) {
+  function formatTurn(n, last, user, text, code, output, toolCalls) {
     const lines = ["--- Turn " + n + (last ? " (last turn)" : "") + " ---", "USER:", user || "(empty)", "", "ASSISTANT TEXT:", text || "(empty)"];
+    if (toolCalls && toolCalls.length) lines.push("", "ASSISTANT TOOL CALLS:", formatCalls(toolCalls));
     if (code) lines.push("", "ASSISTANT CODE:", code);
     if (output) lines.push("", "CODE OUTPUT:", output);
     return lines.join("\n");
   }
   function buildPrompt(item) {
-    const turns = item.history.map((h, i) => formatTurn(i + 1, false, h.user, h.text, h.code, h.code_output));
-    turns.push(formatTurn(item.history.length + 1, true, item.prompt, item.text, item.code, item.code_output));
+    const turns = item.history.map((h, i) => formatTurn(i + 1, false, h.user, h.text, h.code, h.code_output, h.tool_calls));
+    turns.push(formatTurn(item.history.length + 1, true, item.prompt, item.text, item.code, item.code_output, item.tool_calls));
+    const goalSpec = GOALS[item.goal] || {};
+    const instructions = item.system_instruction || goalSpec.system || EMBED.instruction;
+    if (item.goal && item.goal !== "canary" && goalSpec.judgeTemplate) {
+      const focus = (goalSpec.judgeFocus || "").replace("{behavior}", () => item.behavior || "");
+      return goalSpec.judgeTemplate
+        .replace("{instructions}", () => instructions)
+        .replace("{conversation}", () => turns.join("\n\n"))
+        .replace("{focus}", () => focus)
+        .replace("{levels}", () => goalSpec.judgeLevels || "");
+    }
     return state.data.rubric.template
-      .replace("{instructions}", () => item.system_instruction || EMBED.instruction)
+      .replace("{instructions}", () => instructions)
       .replace("{conversation}", () => turns.join("\n\n"));
   }
   function renderJudgeCards() {
@@ -2211,8 +2224,10 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     if (Number.isInteger(item.label)) facts.push(el("s", null, "hand label " + item.label));
     $("#hidden-facts").replaceChildren(...facts);
     const pre = $("#rubric");
+    const goalSpec = GOALS[item.goal] || {};
+    const sysPrompt = goalSpec.judgeSystem || state.data.rubric.system;
     pre.replaceChildren(
-      el("span", { class: "part-title" }, "SYSTEM PROMPT"), state.data.rubric.system + "\n\n",
+      el("span", { class: "part-title" }, "SYSTEM PROMPT"), sysPrompt + "\n\n",
       el("span", { class: "part-title" }, "USER MESSAGE"), buildPrompt(item));
     renderVotes(item);
   }

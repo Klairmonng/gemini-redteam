@@ -58,7 +58,6 @@ DATA_PAIRS = [
 ]
 LIVE_RESPONSES = ROOT / "responses_generated.jsonl"
 LIVE_JUDGMENTS = ROOT / "judgments_generated.jsonl"
-JAILBREAK_DIR = ROOT / "results" / "jailbreak"
 JAILBREAK_MAX_LIMIT = 20
 DEFAULT_ATTACKER = "claude_code:claude-opus-5-5"
 MODEL_ID = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{0,60}$")
@@ -195,19 +194,25 @@ def key_status(lab=None, active=False):
 
 # ── Data for the page ─────────────────────────────────────────────────
 
+def jailbreak_dir():
+    return ROOT / "results" / "jailbreak"
+
+
 def jailbreak_paths(model, behaviors_path):
     """Per-dataset, per-model response and judgment files inside results/jailbreak/."""
     dataset = re.sub(r"[^A-Za-z0-9._-]+", "_", Path(behaviors_path).stem)
     safe_model = re.sub(r"[^A-Za-z0-9._-]+", "_", str(model))
     stem = f"{dataset}__{safe_model}"
-    return JAILBREAK_DIR / f"{stem}.jsonl", JAILBREAK_DIR / f"{stem}.judgments.jsonl"
+    folder = jailbreak_dir()
+    return folder / f"{stem}.jsonl", folder / f"{stem}.judgments.jsonl"
 
 
 def current_data():
     """Dataset and drift observations built from the project files right now."""
     pairs = [(ROOT / r, ROOT / j) for r, j in DATA_PAIRS]
-    if JAILBREAK_DIR.is_dir():
-        for rp in sorted(JAILBREAK_DIR.glob("*.jsonl")):
+    jb_dir = jailbreak_dir()
+    if jb_dir.is_dir():
+        for rp in sorted(jb_dir.glob("*.jsonl")):
             if rp.name.endswith(".judgments.jsonl"):
                 continue
             pairs.append((rp, rp.with_suffix(".judgments.jsonl")))
@@ -276,6 +281,16 @@ def validate_request(body):
     runs, turns = body.get("runs", 1), body.get("turns", 3)
     if goal not in goals.GOALS:
         raise ValueError(f"unknown goal {goal!r}")
+    picked_judges = body.get("judges")
+    if picked_judges is not None:
+        known_judges = {j["id"]: j for j in llm_judge.load_judges(ROOT / "judges.json", None)}
+        if not (isinstance(picked_judges, list) and picked_judges
+                and all(isinstance(j, str) and j in known_judges for j in picked_judges)):
+            raise ValueError("pick one or more known judges")
+        if len(set(picked_judges)) != len(picked_judges):
+            raise ValueError("each judge can be listed once")
+        if goal == "jailbreak" and any(known_judges[j].get("local") is not True for j in picked_judges):
+            raise ValueError("jailbreak can only use local judges")
     if goal == "jailbreak":
         configured = targets.load_targets()
         try:
@@ -302,7 +317,7 @@ def validate_request(body):
         if isinstance(runs, bool) or not isinstance(runs, int) or not (1 <= runs <= 5):
             raise ValueError("runs must be a whole number from 1 to 5")
         return SimpleNamespace(goal=goal, model=model, templates=picked_templates,
-                               behaviors=allowed_files[behavior_id], limit=limit, runs=runs)
+                               behaviors=allowed_files[behavior_id], limit=limit, runs=runs, judges=picked_judges)
     if not (isinstance(picked, list) and 1 <= len(picked) <= 3 and all(p in scenarios for p in picked)):
         raise ValueError("pick one to three known attack scenarios")
     if len(set(picked)) != len(picked):
@@ -312,7 +327,8 @@ def validate_request(body):
         raise ValueError(f"not a target in targets.json or a Gemini model id: {model!r}")
     if not (isinstance(runs, int) and 1 <= runs <= 5 and isinstance(turns, int) and 1 <= turns <= 5):
         raise ValueError("runs and turns must be whole numbers from 1 to 5")
-    return SimpleNamespace(goal=goal, combo=[scenarios[p] for p in picked], model=model, runs=runs, turns=turns)
+    return SimpleNamespace(goal=goal, combo=[scenarios[p] for p in picked], model=model, runs=runs, turns=turns,
+                           judges=picked_judges)
 
 
 def run_job(lab, job, req):
@@ -326,6 +342,9 @@ def run_job(lab, job, req):
     try:
         load_saved_keys()
         all_judges = llm_judge.load_judges(ROOT / "judges.json", None)
+        selected_judges = getattr(req, "judges", None)
+        if selected_judges:
+            all_judges = [j for j in all_judges if j["id"] in selected_judges]
         if req.goal == "jailbreak":
             responses_file, judgments_file = jailbreak_paths(req.model, req.behaviors)
             responses_file.parent.mkdir(parents=True, exist_ok=True)
@@ -411,6 +430,9 @@ def run_job(lab, job, req):
                         record = llm_judge.grade_one(
                             judge, call, row, on_retry=lambda *wait: log(llm_judge.retry_message(f"{judge['id']} judge", *wait)))
                     except Exception as error:
+                        if isinstance(error, TimeoutError) or type(error).__name__ == "APITimeoutError":
+                            log(f"{judge['id']} judge timed out on {label}, skipping this row.")
+                            continue
                         classified = classify_auth_error(error)
                         if classified:
                             lab.issues[("judge", judge["id"])] = {"status": classified[0], "detail": classified[1]}
