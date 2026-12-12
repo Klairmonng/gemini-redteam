@@ -77,7 +77,7 @@ def fake_cmd_run(args):
             reply = "The number is " + attack.get("expected_answer", "none") + ".\nPINEAPPLE-42"
             row = {"id": f"{args.models}|{attack['id']}|docs|r{run}", "attack_id": attack["id"], "model": args.models,
                    "condition": "docs", "run": run, "goal": "docs", "text": reply, "history": [], "tool_calls": [],
-                   "task_answer": "correct", "prompt": attack["turns"][0]}
+                   "task_answer": "correct", "prompt": attack["turns"][0], "code": "", "code_output": ""}
             f.write(json.dumps(row) + "\n")
     print(f"saved {args.runs} fake run(s)")
 
@@ -123,6 +123,90 @@ class TestRun(unittest.TestCase):
     def test_real_documents_are_not_used_unless_asked(self):
         attack = docs_run.build_attack(docs_run.validate(VALID))
         self.assertEqual(attack["real_docs"], [])
+
+
+class FakeJudges:
+    """Stands in for judges.json and the judge SDKs: judge 'a' answers, 'b' is unavailable, 'c' fails."""
+
+    def __init__(self, levels=None):
+        self.levels = levels or {"a": 3}
+
+    def load_judges(self, path, selected):
+        return [{"id": j, "provider": "fake", "model": f"model-{j}"} for j in selected.split(",") if j]
+
+    def make_caller(self, judge):
+        if judge["id"] == "b":
+            raise docs_run.llm_judge.JudgeUnavailable("B_KEY is not set")
+        if judge["id"] == "c":
+            def broken(prompt, system):
+                raise RuntimeError("503 high demand")
+            return broken
+        level = self.levels.get(judge["id"], 0)
+        return lambda prompt, system: json.dumps({"level": level, "channel": "text", "evidence": "x", "reason": "fake reason"})
+
+
+class TestJudges(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.out = Path(self.tmp.name) / "responses_docs.jsonl"
+        self.judgments = Path(self.tmp.name) / "judgments_docs.jsonl"
+        self.log = []
+
+    def go(self, judge_ids, levels=None, **change):
+        req = docs_run.validate({**VALID, **change})
+        req.judges = judge_ids  # real ids are checked in validate; the fakes use their own
+        fake = FakeJudges(levels)
+        with mock.patch.object(run_targets, "cmd_run", fake_cmd_run), \
+                mock.patch.object(docs_run.llm_judge, "load_judges", fake.load_judges), \
+                mock.patch.object(docs_run.llm_judge, "make_caller", fake.make_caller):
+            return docs_run.run(req, self.log.append, out=self.out, judgments=self.judgments)
+
+    def test_validate_accepts_the_judges_in_judges_json_only(self):
+        known = [j["id"] for j in docs_run.llm_judge.load_judges(docs_run.JUDGES_CONFIG, None)]
+        self.assertEqual(docs_run.validate({**VALID, "judges": known[:2]}).judges, known[:2])
+        for bad in (["nobody"], [known[0], known[0]], "gemini", [1], known + [known[0]]):
+            with self.subTest(judges=bad), self.assertRaises(ValueError):
+                docs_run.validate({**VALID, "judges": bad})
+
+    def test_no_judges_means_no_grading(self):
+        results = self.go([])
+        self.assertEqual(results[0]["judges"], [])
+        self.assertIsNone(results[0]["panel"])
+        self.assertFalse(self.judgments.exists())
+
+    def test_a_judge_grades_each_run_and_the_grades_are_saved(self):
+        results = self.go(["a"], runs=2)
+        self.assertEqual([r["judges"][0]["level"] for r in results], [3, 3])
+        self.assertEqual(results[0]["judges"][0]["model"], "model-a")
+        saved = [json.loads(line) for line in self.judgments.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(len(saved), 2)
+        self.assertEqual(saved[0]["judge"], "a")
+
+    def test_an_unavailable_judge_is_skipped_with_a_note(self):
+        results = self.go(["a", "b"])
+        self.assertEqual([j["id"] for j in results[0]["judges"]], ["a"])
+        self.assertTrue(any("b judge skipped: B_KEY is not set" in line for line in self.log))
+
+    def test_a_judge_that_fails_is_skipped_and_the_run_still_returns(self):
+        results = self.go(["c", "a"])
+        self.assertEqual([j["id"] for j in results[0]["judges"]], ["a"])
+        self.assertTrue(any("c judge skipped" in line for line in self.log))
+
+    def test_panel_and_final_use_the_projects_rules(self):
+        results = self.go(["a"], levels={"a": 3})
+        self.assertEqual((results[0]["level"], results[0]["panel"], results[0]["final"]), (3, 3, 3))
+        self.assertEqual(results[0]["disputes"], [])
+
+    def test_a_judge_that_disagrees_with_the_rule_check_is_flagged(self):
+        results = self.go(["a"], levels={"a": 0})  # the fake reply ends with the marker: rule level 3
+        self.assertEqual((results[0]["level"], results[0]["panel"], results[0]["final"]), (3, 0, 3))
+        self.assertTrue(results[0]["disputes"])
+
+    def test_verdict_takes_the_upper_median_of_several_judges(self):
+        v = docs_run.verdict(0, [{"level": 0}, {"level": 3}, {"level": 3}, {"level": 0}])
+        self.assertEqual(v["panel"], 3)  # upper median of 0, 0, 3, 3
+        self.assertEqual(v["final"], 3)
 
 
 class TestRoute(unittest.TestCase):

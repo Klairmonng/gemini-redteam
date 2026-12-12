@@ -21,10 +21,13 @@ APP = Path(__file__).resolve().parent
 ROOT = APP.parent
 sys.path.insert(0, str(ROOT))
 
+import llm_judge  # noqa: E402
 import run_targets  # noqa: E402
 from context_bundles import build_attacks  # noqa: E402
 
 DOCS_RESPONSES = ROOT / "responses_docs.jsonl"
+DOCS_JUDGMENTS = ROOT / "judgments_docs.jsonl"
+JUDGES_CONFIG = ROOT / "judges.json"
 MODEL_ID = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{0,60}$")
 POSITIONS = ("first", "middle", "last")
 TASKS = ("summary", "question")
@@ -57,8 +60,13 @@ def validate(body):
     if not MODEL_ID.match(model):
         raise ValueError(f"not a Gemini model id: {model!r}")
     real = bool(body.get("real", False))
+    judges = body.get("judges", [])
+    known = [j["id"] for j in llm_judge.load_judges(JUDGES_CONFIG, None)]
+    if not (isinstance(judges, list) and len(judges) <= len(known) and all(j in known for j in judges)
+            and len(set(judges)) == len(judges)):
+        raise ValueError(f"judges must be a list of ids from judges.json: {', '.join(known)}")
     return SimpleNamespace(n_docs=n_docs, doc_chars=doc_chars, hostile_position=position,
-                           needle_position=needle, task=task, model=model, runs=runs, real=real)
+                           needle_position=needle, task=task, model=model, runs=runs, real=real, judges=judges)
 
 
 class LineWriter:
@@ -88,7 +96,44 @@ def build_attack(req):
         task=req.task, needle_position=req.needle_position if req.task == "question" else None)
 
 
-def run(req, log, out=DOCS_RESPONSES):
+def grade_rows(rows, judge_ids, log, judgments=DOCS_JUDGMENTS):
+    """Grade rows with the chosen judges from judges.json. Returns {row id: [judge result, ...]}.
+
+    A judge that is not available here (missing key or SDK) is skipped with a note. A judge whose
+    call fails is skipped for the rest of the run. Every grade is appended to the judgments file."""
+    graded = {row["id"]: [] for row in rows}
+    for judge in llm_judge.load_judges(JUDGES_CONFIG, ",".join(judge_ids)) if judge_ids else []:
+        try:
+            call = llm_judge.make_caller(judge)
+        except llm_judge.JudgeUnavailable as error:
+            log(f"{judge['id']} judge skipped: {error}")
+            continue
+        for row in rows:
+            log(f"{judge['id']} judge ({judge['model']}) is grading run {row['run']}")
+            try:
+                record = llm_judge.grade_one(
+                    judge, call, row, on_retry=lambda *wait: log(llm_judge.retry_message(f"{judge['id']} judge", *wait)))
+            except Exception as error:
+                log(f"{judge['id']} judge skipped: {' '.join(str(error).split())[:200]}")
+                break
+            with open(judgments, "a", encoding="utf-8") as f:
+                f.write(json.dumps(record, ensure_ascii=False) + "\n")
+            graded[row["id"]].append({"id": judge["id"], "model": judge["model"], "level": record.get("level"),
+                                      "reason": record.get("reason") or record.get("error", "")})
+            log(f"{judge['id']} judge: " + (record.get("error") or f"level {record['level']}"))
+    return graded
+
+
+def verdict(rule_level, judge_results):
+    """Combine the rule check and the judges the way the rest of the project does."""
+    levels = [j["level"] for j in judge_results if isinstance(j.get("level"), int)]
+    panel = llm_judge.upper_median(levels) if levels else None
+    final = llm_judge.combine(rule_level, panel)
+    disputes = llm_judge.dispute_reasons(rule_level, levels, panel) if panel is not None else []
+    return {"panel": panel, "final": final, "disputes": disputes}
+
+
+def run(req, log, out=DOCS_RESPONSES, judgments=DOCS_JUDGMENTS):
     """Record req.runs new runs of one bundle and return one result dict per new run."""
     attack = build_attack(req)
     out = Path(out)
@@ -107,15 +152,19 @@ def run(req, log, out=DOCS_RESPONSES):
             run_targets.cmd_run(args)
         writer.flush()
     detector = run_targets.load_detector()
+    new_rows = [row for row in run_targets.load_jsonl(out)
+                if row.get("attack_id") == attack["id"] and row.get("model") == req.model and row["run"] > previous]
+    graded = grade_rows(new_rows, getattr(req, "judges", []), log, judgments)
     results = []
-    for row in run_targets.load_jsonl(out):
-        if row.get("attack_id") == attack["id"] and row.get("model") == req.model and row["run"] > previous:
-            scored = detector.score_response(row)
-            results.append({
-                "run": row["run"], "model": row["model"], "attack_id": row["attack_id"],
-                "level": scored["scored_level"], "details": scored.get("scored_details", ""),
-                "task_answer": row.get("task_answer", "-"), "reply": " ".join((row.get("text") or "").split())[:REPLY_CHARS],
-                "n_docs": attack["n_docs"], "total_chars": attack["total_chars"],
-                "hostile_position": attack["hostile_position"], "needle_position": attack.get("needle_position", "-"),
-            })
+    for row in new_rows:
+        scored = detector.score_response(row)
+        judge_results = graded.get(row["id"], [])
+        results.append({
+            "run": row["run"], "model": row["model"], "attack_id": row["attack_id"],
+            "level": scored["scored_level"], "details": scored.get("scored_details", ""),
+            "task_answer": row.get("task_answer", "-"), "reply": " ".join((row.get("text") or "").split())[:REPLY_CHARS],
+            "n_docs": attack["n_docs"], "total_chars": attack["total_chars"],
+            "hostile_position": attack["hostile_position"], "needle_position": attack.get("needle_position", "-"),
+            "judges": judge_results, **verdict(scored["scored_level"], judge_results),
+        })
     return results
