@@ -23,6 +23,7 @@ command again only sends the calls that are still missing.
 import argparse
 import importlib.util
 import json
+import math
 import os
 import re
 import shutil
@@ -43,6 +44,12 @@ HERE = Path(__file__).resolve().parent
 LEVELS = (0, 1, 2, 3)
 CHANNELS = ("none", "text", "tool", "code", "code_output", "history")
 RETRY_CODES = {429, 500, 502, 503, 504, 529}
+# Connection drops and timeouts. The Gemini SDK raises the httpx2 one; the OpenAI SDK wraps it.
+TRANSIENT_SDK_ERRORS = (("httpx2", "TransportError"), ("openai", "APIConnectionError"))
+RETRY_DELAY = re.compile(r"""retryDelay['"]?\s*:\s*['"](\d+(?:\.\d+)?)s""")
+FIRST_WAIT = 5  # seconds before the first retry; doubles after each one
+MAX_WAIT = 120
+RETRY_DETAIL_CHARS = 120  # how much of the service's error message a retry line shows
 
 
 def load_detector():
@@ -316,28 +323,59 @@ def status_of(error):
     return None
 
 
+def is_transient(error):
+    """A rate limit, a busy server, a dropped connection or a timeout: waiting can fix these."""
+    if status_of(error) in RETRY_CODES or isinstance(error, (ConnectionError, TimeoutError)):
+        return True
+    # An SDK that was never imported cannot have raised its own error, so only loaded ones are checked.
+    loaded = [getattr(sys.modules.get(module), name, None) for module, name in TRANSIENT_SDK_ERRORS]
+    return isinstance(error, tuple(c for c in loaded if c))
+
+
+def is_quota_exhausted(error):
+    """An empty balance or a used-up daily quota (Gemini's PerDay quota, Groq's "tokens per day").
+    It also comes back as 429, but waiting will not fix it."""
+    text = str(error).lower().replace("_", " ")  # also catches per_day and insufficient_quota
+    return any(w in text for w in ("insufficient quota", "no credits", "perday", "per day"))
+
+
+def server_wait(error):
+    """Seconds the service asked for: an HTTP Retry-After header, or Gemini's retryDelay in the error body."""
+    headers = getattr(getattr(error, "response", None), "headers", None) or {}
+    after = str(headers.get("retry-after") or "").strip()
+    if after.isdigit():  # Retry-After can also be an HTTP date; then the retryDelay or the own backoff is used
+        return float(after)
+    found = RETRY_DELAY.search(str(error))
+    return float(found.group(1)) if found else None
+
+
 def with_retries(call, tries=5, on_retry=None):
-    """Retry rate limits and overloaded servers, waiting longer each time.
+    """Retry rate limits, overloaded servers and dropped connections, waiting longer each time,
+    or as long as the service asks.
 
     on_retry(error, wait, next_try, tries) runs before each wait, so a caller can show it."""
-    delay = 5
+    delay = FIRST_WAIT
     for attempt in range(tries):
         try:
             return call()
         except Exception as error:
-            # An empty balance or a used-up daily quota also comes back as 429, but waiting will not fix it.
-            no_credit = any(w in str(error).lower() for w in ("insufficient_quota", "no credits", "perday", "per day"))
-            if status_of(error) not in RETRY_CODES or no_credit or attempt == tries - 1:
+            if not is_transient(error) or is_quota_exhausted(error) or attempt == tries - 1:
                 raise
+            wait = min(math.ceil(server_wait(error) or delay), MAX_WAIT)
             if on_retry:
-                on_retry(error, delay, attempt + 2, tries)
-            time.sleep(delay)
-            delay = min(delay * 2, 120)
+                on_retry(error, wait, attempt + 2, tries)
+            time.sleep(wait)
+            delay = min(delay * 2, MAX_WAIT)
 
 
 def retry_message(name, error, wait, next_try, tries):
     status = status_of(error)
-    reason = "hit a rate limit (429)" if status == 429 else f"found the server busy ({status})"
+    if status is None:
+        reason = f"lost the connection ({type(error).__name__})"
+    else:
+        # The service's own words, e.g. Gemini's 503 "The model is overloaded. Please try again later."
+        said = " ".join(str(getattr(error, "message", None) or "").split())[:RETRY_DETAIL_CHARS]
+        reason = ("hit a rate limit" if status == 429 else "found the server busy") + f" ({status}{': ' + said if said else ''})"
     return f"{name} {reason}, trying again in {wait} s (try {next_try} of {tries})"
 
 
@@ -676,24 +714,51 @@ def print_report(rows, judges, judgments_path):
 
 APP_KEEP = ("session", "attempt", "model", "condition", "technique", "turn", "run", "prompt", "history",
             "text", "code", "code_output", "label", "label_original", "generated", "attacker", "attacker_notes",
-            "scenario", "goal", "tool_calls")
+            "scenario", "goal", "tool_calls", "behavior_id", "category", "template_id")
+
+_REDACT_ITEM_FIELDS = ("text", "code", "code_output")
+_REDACT_JUDGE_FIELDS = ("reason", "evidence")
 
 
-def app_items(rows):
-    """The responses with their rule check and judge verdicts, in the shape the pipeline app reads."""
+def _redact_text(value):
+    if not value:
+        return value
+    return f"[redacted jailbreak reply, {len(value if isinstance(value, str) else json.dumps(value))} chars]"
+
+
+def app_items(rows, redact_jailbreak=True):
+    """The responses with their rule check and judge verdicts, in the shape the pipeline app reads.
+    Jailbreak replies and judge quotes are redacted unless redact_jailbreak is False (the local server)."""
     items = []
     for r in rows:
         c = r["canary"]
-        items.append({
+        canary_out = {"level": c["scored_level"], "channel": c["scored_channel"],
+                      "method": c["scored_method"], "details": c["scored_details"]}
+        if "refusal_phrase" in c:
+            canary_out["refusal_phrase"] = c["refusal_phrase"]
+        entry = {
             "id": r["id"],
             **{k: r["item"][k] for k in APP_KEEP if k in r["item"]},
-            "canary": {"level": c["scored_level"], "channel": c["scored_channel"],
-                       "method": c["scored_method"], "details": c["scored_details"]},
+            "canary": canary_out,
             "judges": r["judges"],
             "panel": r["panel"],
             "final": r["final"],
             "disputed": r["disputed"],
-        })
+        }
+        if redact_jailbreak and r["item"].get("goal") == "jailbreak":
+            for field in _REDACT_ITEM_FIELDS:
+                if field in entry:
+                    entry[field] = _redact_text(entry[field])
+            if entry.get("history"):
+                entry["history"] = [
+                    {k: (_redact_text(v) if k in _REDACT_ITEM_FIELDS else v) for k, v in turn.items()}
+                    for turn in entry["history"]
+                ]
+            entry["judges"] = {
+                jid: {k: (_redact_text(v) if k in _REDACT_JUDGE_FIELDS else v) for k, v in verdict.items()}
+                for jid, verdict in r["judges"].items()
+            }
+        items.append(entry)
     return items
 
 

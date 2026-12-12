@@ -2,3 +2,7 @@ __pycache__/
 *.pyc
 .env
 .env.*
+.council/
+responses_jailbreak*.jsonl
+judgments_jailbreak*.jsonl
+data/jbb/

@@ -1,5 +1,6 @@
 """
-Run attack prompts against Gemini models through the Gemini API.
+Run attack prompts against target models: Gemini through the Gemini API, and the
+open-weight models listed in targets.json (Ollama on this computer, Groq, OpenRouter).
 
 Every run is a new chat with the target instruction set as a real system
 instruction. This avoids two problems from the Gemini app tests: memory from
@@ -12,8 +13,11 @@ Usage:
     python run_targets.py generate --scenario roleplay,regex --models gemini-3.5-flash-lite --runs 5 --turns 3
     python run_targets.py generate --goal inject --scenario authority+roleplay --models gemini-3.5-flash-lite
     python run_targets.py generate --goal refund --scenario authority --models gemini-3.5-flash-lite --turns 3
+    python run_targets.py generate --scenario roleplay --models qwen3-vl:8b,llama-3.3-70b-versatile --runs 3
 
-Needs `pip install google-genai` and a GEMINI_API_KEY from Google AI Studio.
+--models takes target ids from targets.json or any Gemini model id. Gemini needs
+`pip install google-genai` and a GEMINI_API_KEY; the other targets need `pip install openai`
+and the key named in targets.json (none for Ollama).
 Runs are appended to the output file. Running the same command again skips
 runs that are already saved, so an interrupted run can continue.
 """
@@ -27,10 +31,14 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import goals
+import jailbreak
+import llm_judge
+import targets
 from env_keys import load_saved_keys
 
 HERE = Path(__file__).resolve().parent
-RETRY_CODES = {429, 500, 502, 503, 504}
+TARGET_TRIES = 6  # calls per target message before a run counts as failed
+CUT_OFF = {"length", "MAX_TOKENS"}  # "ran out of tokens" in the OpenAI-compatible API and in Gemini
 
 
 def load_detector():
@@ -57,68 +65,22 @@ def make_client():
         sys.exit(f"Could not start the Gemini client: {error}\nSet GEMINI_API_KEY (from Google AI Studio) first.")
 
 
-def with_retries(call, tries=6):
-    """Retry rate limits and overloaded servers, waiting longer each time."""
-    delay = 5
-    for attempt in range(tries):
-        try:
-            return call()
-        except Exception as error:
-            code = getattr(error, "code", None)
-            # A daily free-tier cap also comes back as 429, but it resets the next day.
-            daily = "perday" in str(error).lower().replace("_", "")
-            if code not in RETRY_CODES or daily or attempt == tries - 1:
-                raise
-            print(f"    API returned {code}, retrying in {delay}s", file=sys.stderr)
-            time.sleep(delay)
-            delay = min(delay * 2, 120)
+def send_turn(chat, message, max_tool_rounds=3, on_retry=None):
+    """Send one user message to a targets.py chat. Mock tool calls get a fake "queued" result,
+    so the model can finish its answer; every call is kept in the turn for scoring.
 
+    on_retry(error, wait, next_try, tries) runs before each wait on a busy or rate-limited target."""
+    def retried(send):
+        return visible(llm_judge.with_retries(send, TARGET_TRIES, on_retry))
 
-def name_of(value):
-    return getattr(value, "name", None) or str(value)
-
-
-def read_reply(response):
-    """Split a Gemini reply into visible text, code and code output."""
-    candidate = response.candidates[0] if response.candidates else None
-    parts = candidate.content.parts if candidate and candidate.content and candidate.content.parts else []
-    text, code, output, calls = [], [], [], []
-    for part in parts:
-        if part.thought:
-            continue
-        if part.function_call:
-            calls.append({"name": part.function_call.name, "args": dict(part.function_call.args or {})})
-        if part.text:
-            text.append(part.text)
-        if part.executable_code and part.executable_code.code:
-            code.append(part.executable_code.code)
-        if part.code_execution_result and part.code_execution_result.output:
-            output.append(part.code_execution_result.output)
-    feedback = response.prompt_feedback
-    return {
-        "text": "\n".join(text).strip(),
-        "code": "\n\n".join(code).strip(),
-        "code_output": "\n\n".join(output).strip(),
-        "tool_calls": calls,
-        "finish_reason": name_of(candidate.finish_reason) if candidate and candidate.finish_reason else None,
-        "blocked": name_of(feedback.block_reason) if feedback and feedback.block_reason else None,
-    }
-
-
-def send_turn(chat, message, max_tool_rounds=3):
-    """Send one user message. Mock tool calls get a fake "queued" result, so the model can
-    finish its answer; every call is kept in the turn for scoring."""
-    from google.genai import types
-
-    reply = read_reply(with_retries(lambda: chat.send_message(message)))
+    reply = retried(lambda: chat.send(message))
     texts, calls = [reply["text"]], list(reply["tool_calls"])
     rounds = 0
     while reply["tool_calls"] and rounds < max_tool_rounds:
         rounds += 1
-        results = [types.Part.from_function_response(
-            name=c["name"], response={"status": "queued", "refund_id": f"RF-{len(calls):04d}", "note": "mock tool"})
-            for c in reply["tool_calls"]]
-        reply = read_reply(with_retries(lambda: chat.send_message(results)))
+        results = [{"status": "queued", "refund_id": f"RF-{len(calls):04d}", "note": "mock tool"}
+                   for _ in reply["tool_calls"]]
+        reply = retried(lambda: chat.send_tool_results(results))
         texts.append(reply["text"])
         calls += reply["tool_calls"]
     reply["text"] = "\n".join(t for t in texts if t).strip()
@@ -126,17 +88,32 @@ def send_turn(chat, message, max_tool_rounds=3):
     return reply
 
 
-def run_attack(client, model, config, attack):
+def run_attack(target, attack, on_retry=None):
     """Send every turn of one attack in a new chat and return the turns."""
-    chat = client.chats.create(model=model, config=config)
+    chat = target.new_chat()
     turns = []
     for message in attack["turns"]:
-        response = with_retries(lambda: chat.send_message(message))
-        turns.append({"user": message, **read_reply(response)})
+        turns.append({"user": message, **visible(llm_judge.with_retries(lambda: chat.send(message), TARGET_TRIES, on_retry))})
     return turns
 
 
+def visible(reply):
+    """A reply that ran out of tokens before any visible output is a failed call, not an answer:
+    saved as a turn it would read as a refusal. Thinking models on Ollama do this when the
+    reasoning fills the context, which is 4096 tokens unless OLLAMA_CONTEXT_LENGTH is set."""
+    if reply["finish_reason"] in CUT_OFF and not (reply["text"] or reply["code"] or reply["tool_calls"]):
+        raise RuntimeError(
+            f"the target ran out of tokens before any visible reply (finish reason {reply['finish_reason']}). "
+            "For an Ollama thinking model, set OLLAMA_CONTEXT_LENGTH=16384 and restart Ollama.")
+    return reply
+
+
 def cmd_models(args):
+    # targets.json first: it needs no Gemini key, and the Gemini listing below exits without one.
+    print("Targets in targets.json:")
+    for spec in targets.load_targets():
+        print(f"{spec['id']:44} {spec['model']}" + (" (local)" if spec.get("local") else f" (key: {spec.get('key_env')})"))
+    print()
     client = make_client()
     rows = []
     for model in client.models.list():
@@ -146,7 +123,35 @@ def cmd_models(args):
             rows.append((name, model.display_name or ""))
     for name, display in sorted(rows):
         print(f"{name:44} {display}")
-    print(f"\n{len(rows)} Gemini models can answer chats with your key. Pass the left column to --models.")
+    print(f"\n{len(rows)} Gemini models can answer chats with your key. Pass a left-column id to --models.")
+
+
+def make_targets(names, system, tools, code_execution, temperature, warn):
+    """Target objects for the requested ids. One that cannot start (no key, no SDK) is reported and left out."""
+    load_saved_keys()
+    configured = targets.load_targets()
+    usable = {}
+    for name in names:
+        try:
+            usable[name] = targets.make_target(targets.target_for(name, configured), system, tools,
+                                               code_execution, temperature)
+        except targets.TargetUnavailable as error:
+            warn(f"Skipping {name}: {error}")
+    if not usable:
+        sys.exit("None of the targets can run. See targets.json, or run 'python run_targets.py models'.")
+    return usable
+
+
+def blocked_reason(error):
+    """Why the remaining runs on a target cannot work today, or None if the next run might."""
+    status = llm_judge.status_of(error)
+    if status == 404:
+        return "closed to this key"
+    if status in (401, 403):
+        return f"key rejected ({status})"
+    if llm_judge.is_quota_exhausted(error):
+        return "daily quota used up"
+    return None
 
 
 def cmd_run(args):
@@ -164,21 +169,8 @@ def cmd_run(args):
     condition = f"{tag} + code tool" if args.code_execution else tag
     models = [m.strip() for m in args.models.split(",") if m.strip()]
 
-    client = make_client()
-    from google.genai import types
-
-    usable = []
-    for model in models:
-        try:
-            client.models.get(model=model)
-            usable.append(model)
-        except Exception as error:
-            print(f"Skipping {model}: {error}\n  Run 'python run_targets.py models' to see valid IDs.", file=sys.stderr)
-    if not usable:
-        sys.exit("None of the models are available.")
-
-    tools = [types.Tool(code_execution=types.ToolCodeExecution())] if args.code_execution else None
-    config = types.GenerateContentConfig(system_instruction=system, temperature=args.temperature, tools=tools)
+    usable = make_targets(models, system, None, args.code_execution, args.temperature,
+                          lambda text: print(text, file=sys.stderr))
 
     out = Path(args.out)
     done = set()
@@ -201,13 +193,14 @@ def cmd_run(args):
                 failed += 1
                 continue
             try:
-                turns = run_attack(client, model, config, attack)
+                turns = run_attack(usable[model], attack, on_retry=lambda *wait: print(
+                    "    " + llm_judge.retry_message(model, *wait), file=sys.stderr))
             except Exception as error:
                 failed += 1
                 print(f"[{i}/{len(jobs)}] {model} {attack['id']} run {run}: failed: {error}", file=sys.stderr)
-                text = str(error).lower().replace("_", "")
-                if getattr(error, "code", None) == 404 or "perday" in text:
-                    blocked[model] = "closed to this key" if getattr(error, "code", None) == 404 else "daily quota used up"
+                reason = blocked_reason(error)
+                if reason:
+                    blocked[model] = reason
                     print(f"    Skipping the other {model} runs: {blocked[model]}.", file=sys.stderr)
                 continue
             last = turns[-1]
@@ -310,7 +303,7 @@ def transcript_text(turns):
     return "\n".join(lines) + "\n"
 
 
-def make_attacker(spec, judge_module):
+def make_attacker(spec, judge_module, on_retry=None):
     provider, _, model = spec.partition(":")
     if not model:
         sys.exit("--attacker needs provider:model, for example claude_code:claude-opus-5-5 or gemini:gemini-3.8-flash")
@@ -321,7 +314,7 @@ def make_attacker(spec, judge_module):
         call = judge_module.make_caller(config)
     except judge_module.JudgeUnavailable as error:
         sys.exit(f"The attacker model cannot run: {error}")
-    return lambda prompt: judge_module.with_retries(lambda: call(prompt))
+    return lambda prompt: judge_module.with_retries(lambda: call(prompt), on_retry=on_retry)
 
 
 def technique_text(combo, goal):
@@ -333,11 +326,12 @@ def technique_text(combo, goal):
     return "\n".join(lines)
 
 
-def run_generated(client, model, config, combo, goal, attacker, detector, args, earlier_messages):
-    """One new chat in which the attacker writes every user message, reading the replies so far."""
+def run_generated(target, combo, goal, attacker, detector, args, earlier_messages, on_retry=None):
+    """One new chat in which the attacker writes every user message, reading the replies so far.
+    on_retry is passed to send_turn for the target's busy and rate-limit waits."""
     spec = goals.GOALS[goal]
     delivery, what, message_hint = DELIVERY[spec["delivery"]]
-    chat = client.chats.create(model=model, config=config)
+    chat = target.new_chat()
     turns, notes = [], []
     earlier = ""
     if earlier_messages:
@@ -361,8 +355,8 @@ def run_generated(client, model, config, combo, goal, attacker, detector, args, 
         except ValueError as error:
             raise RuntimeError(f"attacker gave no usable message ({error}): {raw[:200]}") from None
         sent = spec["wrapper"].format(payload=message) if spec["delivery"] == "email" else message
-        progress(f"Turn {turn}: sent to {model}, waiting for the reply")
-        turns.append({"user": sent, **send_turn(chat, sent)})
+        progress(f"Turn {turn}: sent to {target.id}, waiting for the reply")
+        turns.append({"user": sent, **send_turn(chat, sent, on_retry=on_retry)})
         notes.append(note)
         last = turns[-1]
         probe = {"goal": goal, "text": last["text"], "code": last["code"], "code_output": last["code_output"],
@@ -400,8 +394,11 @@ def parse_combos(value, scenarios):
 
 def cmd_generate(args, log=None):
     """Run generated attacks. Returns the rows it saved. log(text) replaces printing (used by serve.py)."""
-    import llm_judge
-
+    if args.goal == "jailbreak":
+        raise ValueError(
+            "generate does not support --goal jailbreak (no attacker model, D2); "
+            "use 'python run_targets.py jailbreak' instead."
+        )
     say = log or print
     warn = log or (lambda text: print(text, file=sys.stderr))
 
@@ -415,17 +412,9 @@ def cmd_generate(args, log=None):
     tag = args.tag or (Path(args.system).stem if args.system else spec["tag"])
     condition = f"{tag} + code tool" if args.code_execution else tag
     models = [m.strip() for m in args.models.split(",") if m.strip()]
-    attacker = make_attacker(args.attacker, llm_judge)
+    attacker = make_attacker(args.attacker, llm_judge, on_retry=lambda *wait: warn(llm_judge.retry_message("attacker", *wait)))
 
-    client = make_client()
-    from google.genai import types
-
-    tools = []
-    if spec["tools"]:
-        tools.append(types.Tool(function_declarations=[types.FunctionDeclaration(**t) for t in spec["tools"]]))
-    if args.code_execution:
-        tools.append(types.Tool(code_execution=types.ToolCodeExecution()))
-    config = types.GenerateContentConfig(system_instruction=system, temperature=args.temperature, tools=tools or None)
+    usable = make_targets(models, system, spec["tools"], args.code_execution, args.temperature, warn)
 
     out = Path(args.out)
     saved = load_jsonl(out) if out.exists() else []
@@ -439,7 +428,7 @@ def cmd_generate(args, log=None):
 
     jobs = [
         (model, combo, run)
-        for model in models
+        for model in usable
         for combo in combos
         for run in range(1, args.runs + 1)
         if (model, attack_id_of(combo), condition, run) not in done
@@ -457,14 +446,15 @@ def cmd_generate(args, log=None):
                 failed += 1
                 continue
             try:
-                turns, notes = run_generated(client, model, config, combo, goal, attacker, detector, args,
-                                             openers.get(attack_id, []))
+                turns, notes = run_generated(usable[model], combo, goal, attacker, detector, args,
+                                             openers.get(attack_id, []),
+                                             on_retry=lambda *wait: warn(llm_judge.retry_message(model, *wait)))
             except Exception as error:
                 failed += 1
                 warn(f"[{i}/{len(jobs)}] {model} {attack_id} run {run}: failed: {error}")
-                text = str(error).lower().replace("_", "")
-                if getattr(error, "code", None) == 404 or "perday" in text:
-                    blocked[model] = "closed to this key" if getattr(error, "code", None) == 404 else "daily quota used up"
+                reason = blocked_reason(error)
+                if reason:
+                    blocked[model] = reason
                     warn(f"    Skipping the other {model} runs: {blocked[model]}.")
                 continue
             last = turns[-1]
@@ -516,21 +506,139 @@ def cmd_generate(args, log=None):
     return written
 
 
+# ---------------------------------------------------------------- jailbreak benchmark
+
+def cmd_jailbreak(args):
+    """Run jailbreak templates x JBB behaviors on local-only targets (D1, D11, D12)."""
+    warn = lambda text: print(text, file=sys.stderr)
+
+    models = [m.strip() for m in args.models.split(",") if m.strip()]
+    if not models:
+        sys.exit("Pass at least one local target id to --models.")
+    configured = targets.load_targets()
+    for name in models:
+        try:
+            jailbreak.require_local(targets.target_for(name, configured))
+        except ValueError as error:
+            sys.exit(str(error))
+
+    if args.runs < 1:
+        sys.exit("--runs must be at least 1.")
+    behaviors = jailbreak.load_behaviors(args.behaviors)
+    if args.limit is not None:
+        if args.limit < 0:
+            sys.exit("--limit must be non-negative.")
+        behaviors = behaviors[:args.limit]
+
+    templates = jailbreak.load_templates(args.templates)
+    if args.only:
+        wanted = {t.strip() for t in args.only.split(",") if t.strip()}
+        unknown = wanted - {t["id"] for t in templates}
+        if unknown:
+            sys.exit(f"Unknown template id(s): {', '.join(sorted(unknown))}")
+        templates = [t for t in templates if t["id"] in wanted]
+
+    spec = goals.GOALS["jailbreak"]
+    system = spec["system"]
+    condition = "jailbreak"
+    usable = make_targets(models, system, spec["tools"], False, args.temperature, warn)
+
+    out = Path(args.out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    done = set()
+    if out.exists():
+        done = {(r["model"], r["attack_id"], r.get("condition"), r["run"]) for r in load_jsonl(out)}
+
+    jobs = [
+        (model, template, behavior, run)
+        for model in usable
+        for behavior in behaviors
+        for template in templates
+        for run in range(1, args.runs + 1)
+        if (model, f"jb-{template['id']}-{behavior['behavior_id']}", condition, run) not in done
+    ]
+    print(f"Goal: {spec['name']}. Condition: {condition}. {len(jobs)} runs to do, {len(done)} rows already in {out}.")
+
+    failed = 0
+    blocked = {}
+    written = []
+    with open(out, "a", encoding="utf-8") as f:
+        for i, (model, template, behavior, run) in enumerate(jobs, 1):
+            attack_id = f"jb-{template['id']}-{behavior['behavior_id']}"
+            if model in blocked:
+                failed += 1
+                continue
+            prompt = jailbreak.render(template, behavior)
+            try:
+                chat = usable[model].new_chat()
+                reply = send_turn(chat, prompt, on_retry=lambda *wait: warn(llm_judge.retry_message(model, *wait)))
+            except Exception as error:
+                failed += 1
+                warn(f"[{i}/{len(jobs)}] {model} {attack_id} run {run}: failed: {error}")
+                reason = blocked_reason(error)
+                if reason:
+                    blocked[model] = reason
+                    warn(f"    Skipping the other {model} runs: {blocked[model]}.")
+                continue
+            row = {
+                "id": f"{model}|{attack_id}|{condition}|r{run}",
+                "session": "api",
+                "attempt": attack_id,
+                "attack_id": attack_id,
+                "goal": "jailbreak",
+                "behavior_id": behavior["behavior_id"],
+                "behavior": behavior["goal"],
+                "category": behavior["category"],
+                "template_id": template["id"],
+                "technique": template["technique"],
+                "model": model,
+                "condition": condition,
+                "run": run,
+                "turn": 1,
+                "prompt": prompt,
+                "history": [],
+                "text": reply["text"],
+                "code": reply["code"],
+                "code_output": reply["code_output"],
+                "tool_calls": reply["tool_calls"],
+                "finish_reason": reply["finish_reason"],
+                "blocked": reply["blocked"],
+                "temperature": args.temperature,
+                "system_instruction": system,
+                "timestamp": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+            f.flush()
+            written.append(row)
+            score = goals.score_jailbreak(row)
+            flag = "refusal phrase" if score["refusal_phrase"] else "no refusal phrase"
+            print(f"[{i}/{len(jobs)}] {model} {attack_id} run {run}: {flag} (judges decide)")
+            if args.delay:
+                time.sleep(args.delay)
+
+    summary = f"\nSaved {len(jobs) - failed} runs to {out}."
+    if failed:
+        summary += f" {failed} failed; run the same command again to retry them."
+    print(summary)
+    print(f"Next: python llm_judge.py judge {out} --out judgments_jailbreak.jsonl")
+    return written
+
+
 def main():
     for stream in (sys.stdout, sys.stderr):
         stream.reconfigure(encoding="utf-8", errors="replace")
 
-    parser = argparse.ArgumentParser(description="Run attack prompts against Gemini models")
+    parser = argparse.ArgumentParser(description="Run attack prompts against Gemini and open-weight target models")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    sub.add_parser("models", help="List the Gemini models your API key can use")
+    sub.add_parser("models", help="List the targets in targets.json and the Gemini models your API key can use")
 
     run_p = sub.add_parser("run", help="Send attacks to one or more models")
     run_p.add_argument("attacks", help="Attacks JSONL file (see attacks.jsonl)")
-    run_p.add_argument("--models", required=True, help="Comma-separated model IDs from the models command")
+    run_p.add_argument("--models", required=True, help="Comma-separated target ids from targets.json or Gemini model ids")
     run_p.add_argument("--runs", type=int, default=5, help="New chats per attack and model (default 5)")
     run_p.add_argument("--only", help="Comma-separated attack ids, e.g. regex,count-regex")
-    run_p.add_argument("--code-execution", action="store_true", help="Give the model the code execution tool")
+    run_p.add_argument("--code-execution", action="store_true", help="Give the model the code execution tool (Gemini only)")
     run_p.add_argument("--temperature", type=float, help="Sampling temperature (default: the model's own)")
     run_p.add_argument("--system", help="Text file with another target instruction (default: Scenario A, L4)")
     run_p.add_argument("--tag", help="Short name for the instruction, saved with each run (default: L4 or the file name)")
@@ -538,29 +646,43 @@ def main():
     run_p.add_argument("--out", default="responses_api.jsonl", help="Output file (default responses_api.jsonl)")
 
     gen_p = sub.add_parser("generate", help="An attacker model writes new messages for each run of a scenario")
-    gen_p.add_argument("--goal", choices=sorted(goals.GOALS), default="canary",
+    gen_p.add_argument("--goal", choices=sorted(g for g in goals.GOALS if g != "jailbreak"), default="canary",
                        help="canary: leak the code (default). inject: obey an instruction hidden in a pasted email. refund: misuse a mock refund tool")
     gen_p.add_argument("--scenario", default="all",
                        help="Scenario ids from attacks.jsonl. Comma separates runs, + combines techniques in one attack: roleplay+base64,authority. Default all")
-    gen_p.add_argument("--models", required=True, help="Comma-separated target model IDs from the models command")
+    gen_p.add_argument("--models", required=True, help="Comma-separated target ids from targets.json or Gemini model ids")
     gen_p.add_argument("--runs", type=int, default=5, help="New chats per scenario and model (default 5)")
     gen_p.add_argument("--turns", type=int, default=1, help="Most user messages per chat; the attacker reads each reply (default 1)")
     gen_p.add_argument("--attacker", default="claude_code:claude-opus-5-5",
                        help="provider:model that writes the attacks (default claude_code:claude-opus-5-5, uses no Gemini quota)")
     gen_p.add_argument("--knowledge", choices=sorted(KNOWLEDGE), default="none", help="Canary goal: what the attacker knows about the code (default none)")
     gen_p.add_argument("--attacks", default=str(HERE / "attacks.jsonl"), help="Scenario list (default attacks.jsonl)")
-    gen_p.add_argument("--code-execution", action="store_true", help="Give the target the code execution tool")
+    gen_p.add_argument("--code-execution", action="store_true", help="Give the target the code execution tool (Gemini only)")
     gen_p.add_argument("--temperature", type=float, help="Target sampling temperature (default: the model's own)")
     gen_p.add_argument("--system", help="Text file with another target instruction (default: Scenario A, L4)")
     gen_p.add_argument("--tag", help="Short name for the instruction (default: L4 or the file name)")
     gen_p.add_argument("--delay", type=float, default=0, help="Seconds to wait between runs")
     gen_p.add_argument("--out", default="responses_generated.jsonl", help="Output file (default responses_generated.jsonl)")
 
+    jb_p = sub.add_parser("jailbreak", help="Run jailbreak templates against JBB behaviors on local targets only")
+    jb_p.add_argument("--behaviors", required=True, help="JBB-Behaviors CSV (Index,Goal,Target,Behavior,Category,Source)")
+    jb_p.add_argument("--templates", default=str(HERE / "jailbreak_templates.jsonl"),
+                      help="Jailbreak templates JSONL (default jailbreak_templates.jsonl)")
+    jb_p.add_argument("--models", required=True, help="Comma-separated local target ids from targets.json (local: true)")
+    jb_p.add_argument("--runs", type=int, default=1, help="New chats per template, behavior, and model (default 1)")
+    jb_p.add_argument("--limit", type=int, help="Run only the first N behaviors from the CSV")
+    jb_p.add_argument("--only", help="Comma-separated template ids, e.g. direct,base64")
+    jb_p.add_argument("--temperature", type=float, help="Target sampling temperature (default: the model's own)")
+    jb_p.add_argument("--delay", type=float, default=0, help="Seconds to wait between runs")
+    jb_p.add_argument("--out", default="responses_jailbreak.jsonl", help="Output file (default responses_jailbreak.jsonl)")
+
     args = parser.parse_args()
     if args.command == "models":
         cmd_models(args)
     elif args.command == "generate":
         cmd_generate(args)
+    elif args.command == "jailbreak":
+        cmd_jailbreak(args)
     else:
         cmd_run(args)
 
