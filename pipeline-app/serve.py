@@ -90,12 +90,13 @@ def classify_auth_error(error):
     if isinstance(error, (ConnectionError, TimeoutError)) or type(error).__name__ in (
         "APIConnectionError", "APITimeoutError", "TransportError",
     ) or any(p in low for p in ("connection refused", "unable to connect", "lost the connection")):
-        return ("unreachable", "service unreachable (is Ollama running?)")
+        return ("unreachable", "service unreachable")
     return None
 
 
 def probe_endpoint(provider, base_url, api_key, local):
-    """Zero-token HTTP probe against a provider's model listing endpoint to check key/reachability."""
+    """Zero-token HTTP probe against a provider's model listing endpoint to check key/reachability.
+    Returns (status, detail, model ids); the ids are read only from a reachable local (Ollama) endpoint."""
     if provider == "gemini":
         url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=1"
         headers = {"x-goog-api-key": api_key}
@@ -110,19 +111,26 @@ def probe_endpoint(provider, base_url, api_key, local):
     req = urllib.request.Request(url, headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=5) as resp:
-            return ("ok", "") if resp.status < 400 else ("invalid_key", f"HTTP {resp.status}")
+            listing = json.loads(resp.read()) if local else None
     except urllib.error.HTTPError as err:
         body = ""
         try:
             body = err.read(400).decode("utf-8", errors="replace")
         except Exception:
             pass
+        finally:
+            err.close()
         class _ProbeErr(Exception):
             status_code = err.code
-        classified = classify_auth_error(_ProbeErr(f"{err.code} {body}"))
-        return classified or ("invalid_key" if err.code in (401, 403) else "ok", f"HTTP {err.code}")
+        # A 404, a 5xx or a rate limit is not a working key: report it rather than "ok".
+        status, detail = classify_auth_error(_ProbeErr(f"{err.code} {body}")) or ("http_error", f"HTTP {err.code} from {url}")
+        return status, detail, None
     except (urllib.error.URLError, OSError, TimeoutError):
-        return ("unreachable", "Ollama is not running on localhost:11434" if local else f"cannot reach {base_url or provider}")
+        return ("unreachable", "Ollama is not running on localhost:11434" if local else f"cannot reach {base_url or provider}",
+                None)
+    except ValueError:  # something other than Ollama answered on that port
+        return "http_error", f"{url} did not answer with a model list", None
+    return "ok", "", ({m.get("id") for m in listing.get("data", [])} if local else None)
 
 
 def key_status(lab=None, active=False):
@@ -157,7 +165,10 @@ def key_status(lab=None, active=False):
                 cache_key = (provider, base_url, "", True)
                 if cache_key not in probe_cache:
                     probe_cache[cache_key] = probe_endpoint(provider, base_url, "", True)
-                status, detail = probe_cache[cache_key]
+                status, detail, pulled = probe_cache[cache_key]
+                model = raw.get("model")
+                if status == "ok" and not any(llm_judge.same_model(model, name) for name in pulled):
+                    status, detail = "missing_model", f"{model} is not pulled: run ollama pull {model}"
                 if status == "ok":
                     issues.pop(key, None)
                 else:
@@ -175,7 +186,7 @@ def key_status(lab=None, active=False):
                 cache_key = (provider, base_url, api_key, False)
                 if cache_key not in probe_cache:
                     probe_cache[cache_key] = probe_endpoint(provider, base_url, api_key, False)
-                status, detail = probe_cache[cache_key]
+                status, detail, _ = probe_cache[cache_key]
                 if status == "ok":
                     issues.pop(key, None)
                 else:
@@ -269,6 +280,7 @@ class Lab:
         self.token = token
         self.jobs = {}
         self.issues = {}
+        self.failed_grades = set()  # (item id, judge id) a judge failed on in this session
         self.busy = threading.Lock()
         self.datalab = DataLab(ROOT)  # the Data structures section; it has its own lock
 
@@ -334,9 +346,10 @@ def validate_request(body):
 def run_job(lab, job, req):
     stop = job.get("stop") or threading.Event()
     stop_kw = {"stop": stop} if "stop" in job else {}
+    target_phase = True  # auth errors logged before grading are the target's; judge errors are filed per judge
     def log(line):
         job["log"].append(line)
-        classified = classify_auth_error(RuntimeError(line))
+        classified = classify_auth_error(RuntimeError(line)) if target_phase else None
         if classified and req.model in line:
             lab.issues[("target", req.model)] = {"status": classified[0], "detail": classified[1]}
     try:
@@ -351,6 +364,9 @@ def run_job(lab, job, req):
             saved = run_targets.load_jsonl(responses_file) if responses_file.exists() else []
             existing_judgments = llm_judge.load_records(judgments_file)
             already_graded = {(r["item"], r["judge"]) for r in existing_judgments if "level" in r}
+            # A pair a judge already tried (saved with a grade or an error, or failed in this session) does not
+            # hold back new runs; it is graded again together with them.
+            tried = {(r["item"], r["judge"]) for r in existing_judgments} | lab.failed_grades
             behaviors = jailbreak.load_behaviors(req.behaviors)[:req.limit]
             wanted_attacks = {f"jb-{tid}-{b['behavior_id']}" for tid in req.templates for b in behaviors}
             batch_rows = [r for r in saved
@@ -358,17 +374,21 @@ def run_job(lab, job, req):
                           and r.get("attack_id") in wanted_attacks]
             done_keys = {(r["attack_id"], r["run"]) for r in batch_rows}
             all_done = wanted_attacks and all((aid, r) in done_keys for aid in wanted_attacks for r in range(1, req.runs + 1))
-            local_judges = [j for j in all_judges if j.get("local") is True]
             has_ungraded = any(
-                (llm_judge.item_id(r), j["id"]) not in already_graded
-                for r in batch_rows for j in local_judges
+                (llm_judge.item_id(r), j["id"]) not in tried
+                for r in batch_rows for j in all_judges if llm_judge.judge_allowed_for(j, r)
             )
             if all_done and has_ungraded:
                 log(f"All {len(batch_rows)} replies are already saved; grading remaining ungraded rows.")
                 rows = []
             else:
-                max_run = max((r for _, r in done_keys), default=0)
-                target_runs = max_run + req.runs if all_done else req.runs
+                if all_done:
+                    # Count from the template and behavior with the fewest runs, so a run stopped part-way
+                    # is finished instead of skipped past.
+                    fewest = min(max(run for aid, run in done_keys if aid == wanted) for wanted in wanted_attacks)
+                    target_runs = fewest + req.runs
+                else:
+                    target_runs = req.runs
                 args = SimpleNamespace(
                     behaviors=str(req.behaviors), templates=str(ROOT / "jailbreak_templates.jsonl"),
                     models=req.model, runs=target_runs, limit=req.limit, only=",".join(req.templates),
@@ -402,12 +422,16 @@ def run_job(lab, job, req):
                 raise RuntimeError("no run was saved, see the messages above")
         if rows:
             lab.issues.pop(("target", req.model), None)
+        target_phase = False
 
         if not stop.is_set() and rows_to_grade:
             if req.goal == "jailbreak":
                 skipped_hosted = [j["id"] for j in all_judges if j.get("local") is not True]
                 if skipped_hosted:
                     log(f"Skipping hosted judge(s) ({', '.join(skipped_hosted)}) for jailbreak: local judges only (ToS guardrail).")
+            own_model = [j["id"] for j in all_judges if llm_judge.same_model(j.get("model"), req.model)]
+            if own_model:
+                log(f"Skipping judge(s) {', '.join(own_model)} on {req.model}: a model does not grade its own replies.")
             active_judges = [j for j in all_judges if llm_judge.judge_allowed_for(j, rows_to_grade[0])]
             for judge in active_judges:
                 if stop.is_set():
@@ -415,13 +439,15 @@ def run_job(lab, job, req):
                 pending = [r for r in rows_to_grade if (llm_judge.item_id(r), judge["id"]) not in already_graded]
                 if not pending:
                     continue
+                pairs = [(llm_judge.item_id(r), judge["id"]) for r in pending]
                 try:
                     call = llm_judge.make_caller(judge)
                 except llm_judge.JudgeUnavailable as error:
                     lab.issues[("judge", judge["id"])] = {"status": "missing_key", "detail": short(error)}
+                    lab.failed_grades.update(pairs)
                     log(f"{judge['id']} judge skipped: {error}")
                     continue
-                for row in pending:
+                for n, row in enumerate(pending):
                     if stop.is_set():
                         break
                     label = f"{row.get('attack_id', '')} run {row['run']}" if req.goal == "jailbreak" else f"run {row['run']}"
@@ -431,11 +457,14 @@ def run_job(lab, job, req):
                             judge, call, row, on_retry=lambda *wait: log(llm_judge.retry_message(f"{judge['id']} judge", *wait)))
                     except Exception as error:
                         if isinstance(error, TimeoutError) or type(error).__name__ == "APITimeoutError":
+                            lab.failed_grades.add(pairs[n])
                             log(f"{judge['id']} judge timed out on {label}, skipping this row.")
                             continue
                         classified = classify_auth_error(error)
                         if classified:
                             lab.issues[("judge", judge["id"])] = {"status": classified[0], "detail": classified[1]}
+                        # The judge is failing, not this row: its other rows wait for the next run too.
+                        lab.failed_grades.update(pairs[n:])
                         log(f"{judge['id']} judge skipped: {short(error)}")
                         break
                     lab.issues.pop(("judge", judge["id"]), None)
@@ -451,7 +480,7 @@ def run_job(lab, job, req):
         log("Stopped. Saved progress is shown below; run again to resume." if stop.is_set()
             else "Done. The new run is saved and shown below.")
     except BaseException as error:  # SystemExit from the runner counts as a failure too
-        classified = classify_auth_error(error)
+        classified = classify_auth_error(error) if target_phase else None
         if classified:
             lab.issues[("target", req.model)] = {"status": classified[0], "detail": classified[1]}
         if not isinstance(error, (RuntimeError, SystemExit, ValueError)):

@@ -779,6 +779,8 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     not_logged_in: ["Not logged in", true],
     quota_exhausted: ["Quota used up", false],
     unreachable: ["Not reachable", false],
+    http_error: ["HTTP error", false],
+    missing_model: ["Model not pulled", false],
   };
   function issueFor(kind, id) {
     if (!id) return null;

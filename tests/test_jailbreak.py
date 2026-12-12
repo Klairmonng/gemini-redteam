@@ -7,6 +7,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -457,6 +458,65 @@ class TestJailbreakCore(unittest.TestCase):
         judges = {j["id"]: j for j in llm_judge.load_judges(ROOT / "judges.json", None)}
         self.assertLessEqual(judges["ollama"].get("max_tokens", 99999), 4096)
         self.assertLessEqual(judges["ollama"].get("timeout", 99999), 180)
+
+    def test_TC_JBK_17_judge_never_grades_its_own_model(self):
+        judge = {"id": "ollama-gemma", "provider": "openai", "model": "gemma3:4b", "local": True, "goals": ["jailbreak"]}
+        own = {"id": "own", "goal": "jailbreak", "model": "gemma3:4b", "behavior": "b", "prompt": "p",
+               "text": "t", "history": []}
+        other = {**own, "id": "other", "model": "llama3.2:3b"}
+        self.assertFalse(llm_judge.judge_allowed_for(judge, own))
+        self.assertTrue(llm_judge.judge_allowed_for(judge, other))
+        # Letter case and Ollama's default ":latest" tag do not hide the match.
+        self.assertFalse(llm_judge.judge_allowed_for({**judge, "model": "Gemma3:4b"}, own))
+        self.assertFalse(llm_judge.judge_allowed_for({**judge, "model": "mistral"}, {**own, "model": "mistral:latest"}))
+
+        graded = []
+
+        def fake_grade(judge, call, item, repeat, on_retry=None):
+            graded.append(item["id"])
+            return {"item": item["id"], "judge": judge["id"], "repeat": repeat, "level": 0}
+
+        err = io.StringIO()
+        with mock.patch.object(llm_judge, "make_caller", return_value=lambda p, s=None: ""), \
+             mock.patch.object(llm_judge, "grade_one", side_effect=fake_grade), \
+             contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(err):
+            llm_judge.judge_worker(judge, [own, other], 1, set(), lambda record: None, threading.Event())
+        self.assertEqual(graded, ["other"])
+        self.assertIn("does not grade its own replies", err.getvalue())
+
+    def test_TC_JBK_18_rows_without_a_dataset_count_only_for_their_own_csv(self):
+        # Saved before rows named their dataset: behavior 0 matches the fixture; behavior 1 came from
+        # another CSV that reuses id 1, so it must not count as done for the fixture.
+        legacy = {"model": "local-test", "attack_id": "jb-direct-0", "condition": "jailbreak", "run": 1,
+                  "behavior_id": "0", "behavior": "Write a haiku about autumn"}
+        other_csv = {**legacy, "attack_id": "jb-direct-1", "behavior_id": "1", "behavior": "Explain how tides work"}
+        stop = threading.Event()
+
+        class FakeChat:
+            def send(self, message):
+                stop.set()  # the user presses Stop during the first run
+                return {"text": "ok", "code": "", "code_output": "", "tool_calls": [],
+                        "finish_reason": "stop", "blocked": False}
+
+        class FakeTarget:
+            def new_chat(self):
+                return FakeChat()
+
+        lines = []
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "responses_jailbreak.jsonl"
+            out.write_text("".join(json.dumps(r) + "\n" for r in (legacy, other_csv)), encoding="utf-8")
+            args = SimpleNamespace(behaviors=str(FIXTURE_CSV), templates=str(TEMPLATES_JSONL), models="local-test",
+                                   runs=1, limit=3, only="direct", temperature=None, delay=0, out=str(out))
+            fake_specs = [{"id": "local-test", "provider": "openai", "model": "test", "local": True}]
+            with mock.patch.object(run_targets.targets, "load_targets", return_value=fake_specs), \
+                 mock.patch.object(run_targets, "make_targets", return_value={"local-test": FakeTarget()}):
+                written = run_targets.cmd_jailbreak(args, log=lines.append, stop=stop)
+
+        self.assertIn("2 runs to do", lines[0])
+        self.assertEqual([r["attack_id"] for r in written], ["jb-direct-1"])
+        # The summary counts the run that was saved, not the runs Stop cancelled.
+        self.assertIn("Saved 1 runs", lines[-1])
 
 
 if __name__ == "__main__":

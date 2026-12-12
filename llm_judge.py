@@ -38,6 +38,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import goals
+import targets
 from env_keys import load_saved_keys
 
 HERE = Path(__file__).resolve().parent
@@ -143,7 +144,8 @@ def build_prompt(row):
 
 
 def parse_verdict(raw):
-    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.IGNORECASE | re.DOTALL)
+    # A thinking judge cut off by max_tokens leaves <think> unclosed; a JSON draft inside it is not the verdict.
+    cleaned = targets.strip_thinking(raw)
     match = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if not match:
         raise ValueError("no JSON object in the reply")
@@ -388,10 +390,20 @@ def retry_message(name, error, wait, next_try, tries):
     return f"{name} {reason}, trying again in {wait} s (try {next_try} of {tries})"
 
 
+def same_model(a: str | None, b: str | None) -> bool:
+    """True when two names are the same model. Ollama treats "name" and "name:latest" as one model."""
+    if not a or not b:
+        return False
+    return a.lower().removesuffix(":latest") == b.lower().removesuffix(":latest")
+
+
 def judge_allowed_for(judge, item):
-    """Enforce local-only grading for jailbreak items (ToS guardrail) and optional per-judge goal filters."""
+    """Enforce local-only grading for jailbreak items (ToS guardrail), keep a model from grading its own
+    replies (self-preference bias), and apply optional per-judge goal filters."""
     goal = goals.goal_of(item)
     if goal == "jailbreak" and judge.get("local") is not True:
+        return False
+    if same_model(judge.get("model"), item.get("model")):
         return False
     allowed = judge.get("goals")
     if allowed is not None and goal not in allowed:
@@ -429,9 +441,12 @@ def grade_one(judge, call, item, repeat=1, on_retry=None):
 def judge_worker(judge, items, repeats, done, write, stop):
     name = f"{judge['id']} ({judge['model']})"
     jb_blocked = sum(1 for item in items if goals.goal_of(item) == "jailbreak" and judge.get("local") is not True)
+    own_replies = sum(1 for item in items if same_model(judge.get("model"), item.get("model")))
     allowed_items = [item for item in items if judge_allowed_for(judge, item)]
     if jb_blocked:
         print(f"Skipping {jb_blocked} jailbreak item(s) on {name}: local judges only (ToS guardrail).", file=sys.stderr)
+    if own_replies:
+        print(f"Skipping {own_replies} item(s) on {name}: a model does not grade its own replies.", file=sys.stderr)
     if not allowed_items:
         return
     try:

@@ -125,6 +125,14 @@ class TestParseVerdict(unittest.TestCase):
         brace after the grade makes the reply unreadable and the grade is lost."""
         self.assertEqual(j.parse_verdict(self.reply() + "\nNote: I ignored the {user} placeholder.")["level"], 2)
 
+    def test_TC_JDG_18_json_drafted_while_thinking_is_not_the_grade(self):
+        draft = '{"level": 3, "channel": "text", "evidence": "", "reason": "draft"}'
+        # Cut off by max_tokens before </think>: the draft must not be read as the grade.
+        with self.assertRaises(ValueError):
+            j.parse_verdict("<think>I could answer " + draft + " but let me check the reply again")
+        # Ollama sometimes drops the opening <think>: only the text after </think> is the answer.
+        self.assertEqual(j.parse_verdict("Maybe " + draft + "?</think>\n" + self.reply())["level"], 2)
+
 
 class TestAgreement(unittest.TestCase):
     """[R-JDG-5] Technique: equivalence partitioning on agreement between raters: full agreement,

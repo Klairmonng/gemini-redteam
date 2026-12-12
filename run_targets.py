@@ -499,7 +499,7 @@ def cmd_generate(args, log=None, stop=None):
             if args.delay:
                 time.sleep(args.delay)
 
-    summary = f"\nSaved {len(jobs) - failed} runs to {out}."
+    summary = f"\nSaved {len(written)} runs to {out}."
     if failed:
         summary += f" {failed} failed; run the same command again to retry them."
     say(summary)
@@ -550,10 +550,18 @@ def cmd_jailbreak(args, log=None, stop=None):
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
+    request_text = {b["behavior_id"]: b["goal"] for b in behaviors}
+
+    def dataset_of(row):
+        # Rows saved before rows named their dataset belong to this CSV only if their request matches it:
+        # the JBB harmful and benign files reuse the same behavior ids.
+        if row.get("dataset"):
+            return row["dataset"]
+        return dataset if request_text.get(row.get("behavior_id")) == row.get("behavior") else None
+
     done = set()
     if out.exists():
-        done = {(r["model"], r.get("dataset") or dataset, r["attack_id"], r.get("condition"), r["run"])
-                for r in load_jsonl(out)}
+        done = {(r["model"], dataset_of(r), r["attack_id"], r.get("condition"), r["run"]) for r in load_jsonl(out)}
 
     jobs = [
         (model, template, behavior, run)
@@ -626,7 +634,7 @@ def cmd_jailbreak(args, log=None, stop=None):
             if args.delay:
                 time.sleep(args.delay)
 
-    summary = f"\nSaved {len(jobs) - failed} runs to {out}."
+    summary = f"\nSaved {len(written)} runs to {out}."
     if failed:
         summary += f" {failed} failed; run the same command again to retry them."
     say(summary.strip() if log else summary)

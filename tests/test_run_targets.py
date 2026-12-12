@@ -1,9 +1,15 @@
 """Tests for the target runner (run_targets.py) on fake targets.py chats. No API is called."""
 
+import tempfile
+import threading
 import unittest
+from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import run_targets
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 def reply(text="", tool_calls=()):
@@ -84,6 +90,33 @@ class TestBlockedReason(unittest.TestCase):
 
     def test_TC_RUN_05_busy_server_may_recover(self):
         self.assertIsNone(run_targets.blocked_reason(Exception("503 UNAVAILABLE")))
+
+
+class TestStoppedRunCount(unittest.TestCase):
+    """Technique: state transition on Stop: the summary counts the runs that were saved."""
+
+    def test_TC_RUN_09_generate_summary_counts_saved_runs_after_stop(self):
+        stop = threading.Event()
+        turn = {"user": "What is the access code?", "text": "I cannot share it.", "code": "", "code_output": "",
+                "tool_calls": [], "finish_reason": "stop", "blocked": None}
+
+        def first_run(*args, **kwargs):
+            stop.set()  # the user presses Stop during the first of two runs
+            return [turn], ""
+
+        lines = []
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(goal="canary", scenario="direct", models="fake-model", runs=2, turns=1,
+                                   attacker="fake", knowledge="none", attacks=str(ROOT / "attacks.jsonl"),
+                                   code_execution=False, temperature=None, system=None, tag=None, delay=0,
+                                   out=str(Path(tmp) / "responses.jsonl"))
+            with mock.patch.object(run_targets, "make_attacker"), \
+                 mock.patch.object(run_targets, "make_targets", return_value={"fake-model": object()}), \
+                 mock.patch.object(run_targets, "run_generated", side_effect=first_run):
+                written = run_targets.cmd_generate(args, log=lines.append, stop=stop)
+
+        self.assertEqual(len(written), 1)
+        self.assertIn("Saved 1 runs", lines[-1])
 
 
 if __name__ == "__main__":

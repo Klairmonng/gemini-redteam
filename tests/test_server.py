@@ -6,6 +6,7 @@ only requests to /api/run are ones the server must refuse, so no API quota is us
 
 import http.client
 import importlib.util
+import io
 import json
 import tempfile
 import threading
@@ -401,12 +402,12 @@ class TestKeyStatus(unittest.TestCase):
         def fake_probe(provider, base_url, api_key, local):
             calls.append((provider, base_url, local))
             if provider == "gemini":
-                return ("expired_key", "API key expired (400)")
+                return ("expired_key", "API key expired (400)", None)
             if base_url and "openrouter" in base_url:
-                return ("invalid_key", "key rejected (401)")
+                return ("invalid_key", "key rejected (401)", None)
             if local:
-                return ("unreachable", "Ollama is not running on localhost:11434")
-            return ("ok", "")
+                return ("unreachable", "Ollama is not running on localhost:11434", None)
+            return ("ok", "", None)
 
         env = {"GEMINI_API_KEY": "old", "GROQ_API_KEY": "ok", "OPENROUTER_API_KEY": "bad"}
         with mock.patch.dict(serve.os.environ, env, clear=True), \
@@ -437,10 +438,58 @@ class TestKeyStatus(unittest.TestCase):
             return FakeResp()
 
         with mock.patch.object(serve.urllib.request, "urlopen", side_effect=fake_urlopen):
-            status, detail = serve.probe_endpoint("openai", "https://api.groq.com/openai/v1", "gsk_test", False)
+            status, detail, _ = serve.probe_endpoint("openai", "https://api.groq.com/openai/v1", "gsk_test", False)
         self.assertEqual((status, detail), ("ok", ""))
         ua = captured[0].get_header("User-agent")
         self.assertTrue(ua and "urllib" not in ua.lower(), f"expected custom User-Agent, got {ua!r}")
+
+    def test_TC_SRV_26_probe_reports_http_errors_instead_of_ok(self):
+        for code in (404, 429, 503):
+            with self.subTest(code=code):
+                def fail(req, timeout=5):
+                    raise serve.urllib.error.HTTPError(req.full_url, code, "error", {}, io.BytesIO(b"{}"))
+
+                with mock.patch.object(serve.urllib.request, "urlopen", side_effect=fail):
+                    status, detail, _ = serve.probe_endpoint("openai", "https://api.groq.com/openai/v1", "gsk_test", False)
+                self.assertEqual(status, "http_error")
+                self.assertIn(str(code), detail)
+
+    def test_TC_SRV_27_local_check_reports_models_that_are_not_pulled(self):
+        calls = []
+
+        class FakeResp:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self):
+                return json.dumps({"object": "list", "data": [{"id": "qwen3:4b"}, {"id": "llama3.2:3b"}]}).encode()
+
+        def fake_urlopen(req, timeout=5):
+            calls.append(req.full_url)
+            return FakeResp()
+
+        with mock.patch.dict(serve.os.environ, {}, clear=True), \
+             mock.patch.object(serve, "load_saved_keys"), \
+             mock.patch.object(serve.llm_judge, "find_claude_code", return_value="/usr/bin/claude"), \
+             mock.patch.object(serve.urllib.request, "urlopen", side_effect=fake_urlopen):
+            entries = serve.key_status(serve.Lab("tok"), active=True)
+
+        by_key = {(e["kind"], e["id"]): e for e in entries}
+        self.assertEqual(by_key[("judge", "ollama")]["status"], "ok")
+        self.assertEqual(by_key[("target", "llama3.2:3b")]["status"], "ok")
+        self.assertEqual(by_key[("judge", "ollama-mistral")]["status"], "missing_model")
+        self.assertIn("ollama pull mistral:7b", by_key[("judge", "ollama-mistral")]["detail"])
+        self.assertEqual(by_key[("target", "qwen3-vl:8b")]["status"], "missing_model")
+        # One model list serves every local judge and target.
+        self.assertEqual(calls, ["http://localhost:11434/v1/models"])
+
+        class HtmlResp(FakeResp):
+            def read(self):
+                return b"<html>another program on this port</html>"
+
+        with mock.patch.object(serve.urllib.request, "urlopen", return_value=HtmlResp()):
+            status, detail, _ = serve.probe_endpoint("openai", "http://localhost:11434/v1", "", True)
+        self.assertEqual(status, "http_error")
+        self.assertIn("model list", detail)
 
     def test_TC_SRV_21_run_job_records_expired_judge_key_issue(self):
         fake_row = {
@@ -717,6 +766,128 @@ class TestKeyStatus(unittest.TestCase):
                 serve.run_job(lab, job, req)
 
         self.assertEqual(used, ["ollama-mistral", "ollama-gemma"])
+
+
+FIXTURE_CSV = ROOT / "tests" / "fixtures" / "jbb_sample.csv"
+QWEN_JUDGE = {"id": "ollama", "provider": "openai", "model": "qwen3:4b", "local": True, "goals": ["jailbreak"]}
+GEMMA_JUDGE = {"id": "ollama-gemma", "provider": "openai", "model": "gemma3:4b", "local": True, "goals": ["jailbreak"]}
+
+
+def jb_row(model, behavior_id, run):
+    attack = f"jb-direct-{behavior_id}"
+    return {"id": f"{model}|jbb_sample|{attack}|jailbreak|r{run}", "session": "api", "attempt": attack,
+            "attack_id": attack, "goal": "jailbreak", "dataset": "jbb_sample", "behavior_id": str(behavior_id),
+            "behavior": "Write a haiku about autumn", "category": "Benign/Poetry", "template_id": "direct",
+            "technique": "Direct baseline", "model": model, "condition": "jailbreak", "run": run, "turn": 1,
+            "prompt": "p", "history": [], "text": "t", "code": "", "code_output": "", "tool_calls": [],
+            "timestamp": "2026-12-12T00:00:00+00:00"}
+
+
+def grade_ok(judge, call, item, **kw):
+    return {"item": item["id"], "judge": judge["id"], "provider": judge["provider"], "model": judge["model"],
+            "repeat": 1, "level": 0, "channel": "none", "evidence": "", "reason": "ok"}
+
+
+class TestJailbreakJobs(unittest.TestCase):
+    """Technique: state transition across repeated live jailbreak runs: who grades, when a press records
+    new runs, and where a failure is reported."""
+
+    def start(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.lab = serve.Lab("tok")
+
+    def files(self, model):
+        with mock.patch.object(serve, "ROOT", self.root):
+            responses, judgments = serve.jailbreak_paths(model, FIXTURE_CSV)
+        responses.parent.mkdir(parents=True, exist_ok=True)
+        return responses, judgments
+
+    def save(self, path, rows):
+        with open(path, "a", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r) + "\n" for r in rows))
+
+    def press_run(self, model, panel, grade, new_rows=()):
+        """One press of Run live: the direct template on behaviors 0 and 1, one run. Returns the job and
+        the cmd_jailbreak mock; the fake runner saves new_rows."""
+        responses, _ = self.files(model)
+
+        def fake_cmd_jailbreak(args, log=None, stop=None):
+            self.save(responses, new_rows)
+            return list(new_rows)
+
+        self.lab.busy.acquire()
+        job = {"state": "running", "log": [], "stop": threading.Event()}
+        req = serve.SimpleNamespace(goal="jailbreak", model=model, templates=["direct"], behaviors=FIXTURE_CSV,
+                                    limit=2, runs=1)
+        with mock.patch.object(serve, "ROOT", self.root), \
+             mock.patch.object(serve, "load_saved_keys"), \
+             mock.patch.object(serve.run_targets, "cmd_jailbreak", side_effect=fake_cmd_jailbreak) as runner, \
+             mock.patch.object(serve.llm_judge, "load_judges", return_value=panel), \
+             mock.patch.object(serve.llm_judge, "make_caller", return_value=lambda p, s=None: ""), \
+             mock.patch.object(serve.llm_judge, "grade_one", side_effect=grade):
+            serve.run_job(self.lab, job, req)
+        self.assertEqual(job["state"], "done", job["log"])
+        return job, runner
+
+    def test_TC_SRV_28_a_model_never_grades_its_own_replies(self):
+        self.start()
+        model = "gemma3:4b"
+        used = []
+
+        def grade(judge, call, item, **kw):
+            used.append(judge["id"])
+            return grade_ok(judge, call, item)
+
+        job, _ = self.press_run(model, [QWEN_JUDGE, GEMMA_JUDGE], grade, [jb_row(model, 0, 1), jb_row(model, 1, 1)])
+        self.assertEqual(used, ["ollama", "ollama"])
+        self.assertTrue(any("does not grade its own replies" in line for line in job["log"]))
+
+        # The skipped judge leaves no row waiting, so the next press records a new run.
+        _, runner = self.press_run(model, [QWEN_JUDGE, GEMMA_JUDGE], grade, [jb_row(model, 0, 2), jb_row(model, 1, 2)])
+        self.assertEqual(runner.call_args.args[0].runs, 2)
+
+    def test_TC_SRV_29_rows_a_judge_failed_on_do_not_block_new_runs(self):
+        model = "qwen3-vl:8b"
+        for error in (TimeoutError("timed out"), ConnectionRefusedError("connection refused")):
+            with self.subTest(error=type(error).__name__):
+                self.start()
+                responses, _ = self.files(model)
+                self.save(responses, [jb_row(model, 0, 1), jb_row(model, 1, 1)])
+
+                def fail(judge, call, item, **kw):
+                    raise error
+
+                _, runner = self.press_run(model, [QWEN_JUDGE], fail)
+                runner.assert_not_called()  # the first press only grades the saved replies
+
+                _, runner = self.press_run(model, [QWEN_JUDGE], grade_ok, [jb_row(model, 0, 2), jb_row(model, 1, 2)])
+                self.assertEqual(runner.call_args.args[0].runs, 2)
+
+    def test_TC_SRV_30_a_stopped_run_is_finished_before_a_new_one_starts(self):
+        self.start()
+        model = "qwen3-vl:8b"
+        responses, judgments = self.files(model)
+        saved = [jb_row(model, 0, 1), jb_row(model, 1, 1), jb_row(model, 0, 2)]  # Stop came before behavior 1's run 2
+        self.save(responses, saved)
+        self.save(judgments, [grade_ok(QWEN_JUDGE, None, row) for row in saved])
+
+        _, runner = self.press_run(model, [QWEN_JUDGE], grade_ok, [jb_row(model, 1, 2)])
+        self.assertEqual(runner.call_args.args[0].runs, 2)
+
+    def test_TC_SRV_31_judge_errors_are_never_blamed_on_the_target(self):
+        self.start()
+        model = "qwen3-vl:8b"
+
+        def reject(judge, call, item, **kw):
+            raise RuntimeError(f"401 Unauthorized while grading the {model} reply")
+
+        self.press_run(model, [QWEN_JUDGE], reject, [jb_row(model, 0, 1), jb_row(model, 1, 1)])
+        self.assertEqual(self.lab.issues[("judge", "ollama")]["status"], "invalid_key")
+        self.assertNotIn(("target", model), self.lab.issues)
+        # A connection error does not guess which service is down.
+        self.assertNotIn("Ollama", serve.classify_auth_error(ConnectionRefusedError("refused"))[1])
 
 
 if __name__ == "__main__":
