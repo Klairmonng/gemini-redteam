@@ -767,7 +767,10 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     const cost = el("p", { class: "note" });
     const update = () => {
       const n = +runs.value * +turns.value;
-      cost.textContent = "Uses up to " + n + " Gemini request" + (n === 1 ? "" : "s") + " (the free tier allows 20 per model per day), plus Claude calls for the attacker and the judge." +
+      const target = LIVE.targets.find((t) => t.id === liveModel());
+      const where = !target ? "Gemini request" + (n === 1 ? "" : "s") + " (the free tier allows 20 per model per day)"
+        : liveModel() + " request" + (n === 1 ? "" : "s") + (target.local ? " on this computer (Ollama)" : " (free tier, key in targets.json)");
+      cost.textContent = "Uses up to " + n + " " + where + ", plus Claude calls for the attacker and the judge." +
         (appTarget ? " The Gemini app can't be driven from here, so this runs on gemini-3.5-flash-lite through the API." : "");
     };
     runs.addEventListener("change", update);
@@ -812,7 +815,9 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       renderPipeline(false);
     }
   }
-  function pollLive(job) {
+  // One dropped poll must not detach the page from a run that is still going on the server.
+  const POLL_MS = 1500, MAX_POLL_FAILURES = 5;
+  function pollLive(job, failures = 0) {
     setTimeout(async () => {
       let data;
       try {
@@ -820,6 +825,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
         data = await res.json();
         if (!res.ok) throw new Error(data.error || "the server answered " + res.status);
       } catch (err) {
+        if (failures + 1 < MAX_POLL_FAILURES) { pollLive(job, failures + 1); return; }
         Object.assign(live, { running: false, error: "lost the connection to serve.py (" + err.message + ")" });
         renderPipeline(false);
         return;
@@ -837,7 +843,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       renderPalette();
       if (added.length) openItem(added[added.length - 1]);
       else renderPipeline(false);
-    }, 1500);
+    }, POLL_MS);
   }
   function addItems(raw, judges) {
     if (!raw.length) return [];
@@ -1410,7 +1416,8 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   function targetsFor(goal) {
     const items = state.data.items.filter((i) => i.goal === goal);
     const tag = (GOALS[goal] || {}).tag;
-    const models = unique(state.data.items.filter((i) => i.session === "api").map((i) => i.model).concat("gemini-3.5-flash-lite"));
+    const configured = LIVE ? LIVE.targets.map((t) => t.id) : [];  // open-weight targets from targets.json, local server only
+    const models = unique(state.data.items.filter((i) => i.session === "api").map((i) => i.model).concat("gemini-3.5-flash-lite", configured));
     return unique(items.map((i) => i.target).concat(tag ? models.map((m) => m + " · " + tag) : []));
   }
   function renderGoals() {

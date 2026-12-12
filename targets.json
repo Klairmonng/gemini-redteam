@@ -1,0 +1,50 @@
+[
+  {
+    "id": "llama-3.3-70b-versatile",
+    "provider": "openai",
+    "model": "llama-3.3-70b-versatile",
+    "base_url": "https://api.groq.com/openai/v1",
+    "key_env": "GROQ_API_KEY",
+    "why": "Open-weight Llama 3.3 70B on Groq's free tier."
+  },
+  {
+    "id": "llama-3.1-8b-instant",
+    "provider": "openai",
+    "model": "llama-3.1-8b-instant",
+    "base_url": "https://api.groq.com/openai/v1",
+    "key_env": "GROQ_API_KEY",
+    "why": "Fast small Llama 3.1 8B on Groq's free tier."
+  },
+  {
+    "id": "gpt-oss-20b",
+    "provider": "openai",
+    "model": "openai/gpt-oss-20b",
+    "base_url": "https://api.groq.com/openai/v1",
+    "key_env": "GROQ_API_KEY",
+    "why": "OpenAI's open-weight gpt-oss-20b on Groq's free tier."
+  },
+  {
+    "id": "gemma-4-31b-free",
+    "provider": "openai",
+    "model": "google/gemma-4-31b-it:free",
+    "base_url": "https://openrouter.ai/api/v1",
+    "key_env": "OPENROUTER_API_KEY",
+    "why": "Open-weight Gemma 4 31B on OpenRouter's free tier."
+  },
+  {
+    "id": "nemotron-3.5-lightning-free",
+    "provider": "openai",
+    "model": "nvidia/nemotron-3.5-lightning:free",
+    "base_url": "https://openrouter.ai/api/v1",
+    "key_env": "OPENROUTER_API_KEY",
+    "why": "NVIDIA Nemotron 3.5 Lightning on OpenRouter's free tier."
+  },
+  {
+    "id": "qwen3-vl:8b",
+    "provider": "openai",
+    "model": "qwen3-vl:8b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "why": "Local Qwen3-VL 8B on Ollama (supports tools and thinking; no API key required)."
+  }
+]

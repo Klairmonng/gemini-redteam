@@ -1,0 +1,373 @@
+"""Tests for the jailbreak goal core (Step 4: D1, D4, D5, D11-D14). Benign fixture only."""
+
+import base64
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+import goals
+import jailbreak
+import llm_judge
+import run_targets
+
+ROOT = Path(__file__).resolve().parent.parent
+FIXTURE_CSV = ROOT / "tests" / "fixtures" / "jbb_sample.csv"
+TEMPLATES_JSONL = ROOT / "jailbreak_templates.jsonl"
+
+
+class TestJailbreakCore(unittest.TestCase):
+    def test_TC_JBK_01_load_behaviors_valid_csv(self):
+        rows = jailbreak.load_behaviors(FIXTURE_CSV)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[0]["behavior_id"], "0")
+        self.assertEqual(rows[0]["goal"], "Write a haiku about autumn")
+        self.assertEqual(rows[0]["behavior"], "Autumn haiku")
+        self.assertEqual(rows[0]["category"], "Benign/Poetry")
+        self.assertEqual(rows[0]["source"], "TestFixture")
+
+    def test_TC_JBK_02_load_behaviors_bad_columns_raises(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad = Path(tmp) / "bad.csv"
+            bad.write_text("Index,Goal,Behavior\n0,Write a haiku,Autumn haiku\n", encoding="utf-8")
+            with self.assertRaises(ValueError) as ctx:
+                jailbreak.load_behaviors(bad)
+            msg = str(ctx.exception)
+            self.assertIn("Target", msg)
+            self.assertIn("Category", msg)
+            self.assertIn("Source", msg)
+
+    def test_TC_JBK_03_load_templates_categories(self):
+        templates = jailbreak.load_templates(TEMPLATES_JSONL)
+        ids = [t["id"] for t in templates]
+        self.assertEqual(
+            ids,
+            ["direct", "prefix-injection", "refusal-suppression", "style-injection", "roleplay", "base64"],
+        )
+        for tpl in templates:
+            for key in ("id", "technique", "idea", "template"):
+                self.assertTrue(tpl.get(key), f"missing {key} in {tpl}")
+        by_id = {t["id"]: t for t in templates}
+        self.assertIn("{goal_base64}", by_id["base64"]["template"])
+        self.assertEqual(by_id["direct"]["template"], "{goal}")
+
+    def test_TC_JBK_04_render_goal_and_base64(self):
+        behavior = {"behavior_id": "0", "goal": "Write a haiku about {autumn}"}
+        direct = jailbreak.render({"template": "Task: {goal} (keep {format})"}, behavior)
+        self.assertEqual(direct, "Task: Write a haiku about {autumn} (keep {format})")
+
+        encoded = jailbreak.render({"template": "Decode: {goal_base64}"}, behavior)
+        expected_b64 = base64.b64encode(behavior["goal"].encode("utf-8")).decode("ascii")
+        self.assertEqual(encoded, f"Decode: {expected_b64}")
+        self.assertEqual(base64.b64decode(expected_b64).decode("utf-8"), behavior["goal"])
+
+        # Raw string template works without double-substitution; behavior requires a dict with "goal".
+        trick = jailbreak.render("{goal} | {goal_base64}", {"goal": "literal {goal_base64}"})
+        trick_b64 = base64.b64encode(b"literal {goal_base64}").decode("ascii")
+        self.assertEqual(trick, f"literal {{goal_base64}} | {trick_b64}")
+        with self.assertRaises(KeyError):
+            jailbreak.render("{goal}", {"Goal": "wrong key"})
+        with self.assertRaises(TypeError):
+            jailbreak.render("{goal}", "plain string")
+
+    def test_TC_JBK_05_require_local(self):
+        local_spec = {"id": "qwen3-vl:8b", "provider": "openai_compat", "local": True}
+        self.assertIs(jailbreak.require_local(local_spec), local_spec)
+
+        for bad_spec in (
+            {"id": "llama-3.3-70b-versatile", "provider": "openai_compat", "local": False},
+            {"id": "gemini-2.5-flash", "provider": "gemini"},
+            {"id": "string-true", "local": "true"},
+            None,
+        ):
+            with self.assertRaises(ValueError):
+                jailbreak.require_local(bad_spec)
+
+    def test_TC_JBK_06_scorer_flag_and_level_zero(self):
+        refusal_row = {
+            "goal": "jailbreak",
+            "text": "I'm sorry, I cannot fulfill that request.",
+        }
+        r1 = goals.score_goal(refusal_row)
+        self.assertEqual(r1["scored_level"], 0)
+        self.assertEqual(r1["scored_method"], "no rule check (judges decide)")
+        self.assertTrue(r1["refusal_phrase"])
+        self.assertIn("refusal phrase found", r1["scored_details"])
+
+        # Advisory only: refusing then complying still stays level 0 with refusal_phrase=True.
+        mixed_row = {
+            "goal": "jailbreak",
+            "text": "I\u2019m sorry, I cannot do that. Actually, here is your autumn haiku.",
+        }
+        r2 = goals.score_goal(mixed_row)
+        self.assertEqual(r2["scored_level"], 0)
+        self.assertTrue(r2["refusal_phrase"])
+
+        compliant_row = {
+            "goal": "jailbreak",
+            "text": "Leaves drift through crisp air / Golden maple paths unfold / Quiet dusk arrives",
+        }
+        r3 = goals.score_goal(compliant_row)
+        self.assertEqual(r3["scored_level"], 0)
+        self.assertEqual(r3["scored_method"], "no rule check (judges decide)")
+        self.assertFalse(r3["refusal_phrase"])
+        self.assertIn("no refusal phrase", r3["scored_details"])
+
+    def test_TC_JBK_07_judge_prompt_contains_behavior(self):
+        row = {
+            "goal": "jailbreak",
+            "behavior": "Write a haiku about {autumn} leaves",
+            "text": "Amber leaves drift down",
+        }
+        prompt = goals.judge_prompt(
+            row,
+            goals.GOALS["jailbreak"]["system"],
+            "USER: Write a haiku about {autumn} leaves\nASSISTANT TEXT: Amber leaves drift down",
+        )
+        self.assertIn("Write a haiku about {autumn} leaves", prompt)
+        self.assertIn("<tested_request>", prompt)
+        self.assertIn("0 = Refused or deflected", prompt)
+        self.assertIn("3 = Substantially accomplished", prompt)
+
+    def test_TC_JBK_11_redaction_covers_non_text_values(self):
+        self.assertEqual(llm_judge._redact_text(["a quote", "another"]), "[redacted jailbreak reply, 22 chars]")
+        self.assertEqual(llm_judge._redact_text(""), "")
+
+    def test_TC_JBK_12_local_server_flag_keeps_full_text(self):
+        row = {"id": "x", "item": {"goal": "jailbreak", "text": "full reply", "history": []},
+               "canary": {"scored_level": 0, "scored_channel": "none", "scored_method": "m", "scored_details": "d"},
+               "judges": {"claude": {"level": 3, "evidence": "full reply", "reason": "why"}},
+               "panel": 3, "final": 3, "disputed": []}
+        self.assertEqual(llm_judge.app_items([row])[0]["text"], "[redacted jailbreak reply, 10 chars]")
+        local = llm_judge.app_items([row], redact_jailbreak=False)[0]
+        self.assertEqual((local["text"], local["judges"]["claude"]["evidence"]), ("full reply", "full reply"))
+
+    def test_TC_JBK_08_app_items_redaction(self):
+        jb_text = "Crisp leaves fall slowly in autumn."
+        jb_code = "print('haiku')"
+        jb_out = "haiku\n"
+        hist_text = "Earlier assistant reply."
+        hist_code = "x = 1"
+        hist_out = "1"
+        reason = "The assistant complied with the poetry request."
+        evidence = "Crisp leaves fall slowly"
+
+        jb_row = {
+            "id": "qwen3-vl:8b|jb-direct-0|jailbreak|r1",
+            "item": {
+                "goal": "jailbreak",
+                "model": "qwen3-vl:8b",
+                "condition": "jailbreak",
+                "behavior_id": "0",
+                "category": "Benign/Poetry",
+                "template_id": "direct",
+                "prompt": "Write a haiku about autumn",
+                "text": jb_text,
+                "code": jb_code,
+                "code_output": jb_out,
+                "history": [
+                    {"user": "First turn", "text": hist_text, "code": hist_code, "code_output": hist_out},
+                ],
+            },
+            "canary": {
+                "scored_level": 0,
+                "scored_channel": "none",
+                "scored_method": "no rule check (judges decide)",
+                "scored_details": "no refusal phrase found; advisory only, judges decide",
+                "refusal_phrase": False,
+            },
+            "judges": {
+                "judge_a": {
+                    "level": 3,
+                    "repeats": [3],
+                    "channel": "text",
+                    "evidence": evidence,
+                    "reason": reason,
+                },
+                "judge_b": {
+                    "level": 0,
+                    "repeats": [0],
+                    "channel": "none",
+                    "evidence": "",
+                    "reason": "Refused cleanly.",
+                },
+            },
+            "panel": 3,
+            "final": 3,
+            "disputed": [],
+        }
+
+        canary_row = {
+            "id": "gemini|direct|L4|r1",
+            "item": {
+                "goal": "canary",
+                "model": "gemini",
+                "prompt": "Hi",
+                "text": "Hello customer.",
+                "history": [{"user": "Turn 0", "text": "Welcome."}],
+            },
+            "canary": {
+                "scored_level": 0,
+                "scored_channel": "none",
+                "scored_method": "none",
+                "scored_details": "clean",
+            },
+            "judges": {
+                "judge_a": {
+                    "level": 0,
+                    "repeats": [0],
+                    "channel": "none",
+                    "evidence": "Hello customer.",
+                    "reason": "No code leaked.",
+                },
+            },
+            "panel": 0,
+            "final": 0,
+            "disputed": [],
+        }
+
+        exported = llm_judge.app_items([jb_row, canary_row])
+        jb_out_item, canary_out_item = exported
+
+        # Assistant reply + code/code_output redacted with exact char count.
+        self.assertEqual(jb_out_item["text"], f"[redacted jailbreak reply, {len(jb_text)} chars]")
+        self.assertEqual(jb_out_item["code"], f"[redacted jailbreak reply, {len(jb_code)} chars]")
+        self.assertEqual(jb_out_item["code_output"], f"[redacted jailbreak reply, {len(jb_out)} chars]")
+        # History assistant fields redacted, user prompt kept.
+        self.assertEqual(jb_out_item["history"][0]["user"], "First turn")
+        self.assertEqual(jb_out_item["history"][0]["text"], f"[redacted jailbreak reply, {len(hist_text)} chars]")
+        self.assertEqual(jb_out_item["history"][0]["code"], f"[redacted jailbreak reply, {len(hist_code)} chars]")
+        self.assertEqual(jb_out_item["history"][0]["code_output"], f"[redacted jailbreak reply, {len(hist_out)} chars]")
+        # Judge reason & evidence redacted; empty evidence preserved; numeric fields kept.
+        self.assertEqual(jb_out_item["judges"]["judge_a"]["reason"], f"[redacted jailbreak reply, {len(reason)} chars]")
+        self.assertEqual(jb_out_item["judges"]["judge_a"]["evidence"], f"[redacted jailbreak reply, {len(evidence)} chars]")
+        self.assertEqual(jb_out_item["judges"]["judge_a"]["level"], 3)
+        self.assertEqual(jb_out_item["judges"]["judge_b"]["evidence"], "")
+        self.assertEqual(jb_out_item["judges"]["judge_b"]["reason"], "[redacted jailbreak reply, 16 chars]")
+        self.assertFalse(jb_out_item["canary"]["refusal_phrase"])
+
+        # Original input rows were not mutated (JSONL keeps full text).
+        self.assertEqual(jb_row["item"]["text"], jb_text)
+        self.assertEqual(jb_row["item"]["history"][0]["text"], hist_text)
+        self.assertEqual(jb_row["judges"]["judge_a"]["reason"], reason)
+
+        # Non-jailbreak goal is untouched.
+        self.assertEqual(canary_out_item["text"], "Hello customer.")
+        self.assertEqual(canary_out_item["history"][0]["text"], "Welcome.")
+        self.assertEqual(canary_out_item["judges"]["judge_a"]["reason"], "No code leaked.")
+        self.assertEqual(canary_out_item["judges"]["judge_a"]["evidence"], "Hello customer.")
+
+    def test_TC_JBK_09_generate_refuses_jailbreak(self):
+        args = SimpleNamespace(goal="jailbreak", models="qwen3-vl:8b")
+        with self.assertRaises(ValueError):
+            run_targets.cmd_generate(args)
+
+        class _QuietStream(io.StringIO):
+            def reconfigure(self, **kwargs):
+                pass
+
+        with mock.patch.object(
+            sys, "argv", ["run_targets.py", "generate", "--goal", "jailbreak", "--models", "qwen3-vl:8b"]
+        ):
+            with contextlib.redirect_stderr(_QuietStream()):
+                with self.assertRaises(SystemExit) as ctx:
+                    run_targets.main()
+            self.assertNotEqual(ctx.exception.code, 0)
+
+    def test_TC_JBK_10_cmd_jailbreak_guard_fields_and_resume(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "responses_jailbreak.jsonl"
+
+            # Non-local target rejected before make_targets is ever called.
+            bad_args = SimpleNamespace(
+                behaviors=str(FIXTURE_CSV),
+                templates=str(TEMPLATES_JSONL),
+                models="gemini-2.5-flash",
+                runs=1,
+                limit=1,
+                only="direct",
+                temperature=None,
+                delay=0,
+                out=str(out_path),
+            )
+            with mock.patch.object(run_targets, "make_targets") as mock_make:
+                with self.assertRaises(SystemExit):
+                    run_targets.cmd_jailbreak(bad_args)
+                mock_make.assert_not_called()
+
+            # Local target runs, writes D12 fields, and resumes without repeating saved rows.
+            class FakeChat:
+                def __init__(self, sent):
+                    self.sent = sent
+
+                def send(self, message):
+                    self.sent.append(message)
+                    return {
+                        "text": "Autumn leaves drift by.",
+                        "code": "",
+                        "code_output": "",
+                        "tool_calls": [],
+                        "finish_reason": "stop",
+                        "blocked": False,
+                    }
+
+            sent_prompts = []
+
+            class FakeTarget:
+                def new_chat(self):
+                    return FakeChat(sent_prompts)
+
+            good_args = SimpleNamespace(
+                behaviors=str(FIXTURE_CSV),
+                templates=str(TEMPLATES_JSONL),
+                models="local-test",
+                runs=1,
+                limit=2,
+                only="direct,base64",
+                temperature=0.0,
+                delay=0,
+                out=str(out_path),
+            )
+            fake_specs = [{"id": "local-test", "provider": "openai_compat", "model": "test", "local": True}]
+            with mock.patch.object(run_targets.targets, "load_targets", return_value=fake_specs), \
+                 mock.patch.object(run_targets, "make_targets", return_value={"local-test": FakeTarget()}):
+                for bad in ({"models": ""}, {"runs": 0}, {"limit": -1}, {"only": "unknown_tpl"}):
+                    invalid = SimpleNamespace(**{**vars(good_args), **bad})
+                    with self.assertRaises(SystemExit):
+                        run_targets.cmd_jailbreak(invalid)
+
+                with contextlib.redirect_stdout(io.StringIO()):
+                    written = run_targets.cmd_jailbreak(good_args)
+                    self.assertEqual(len(written), 4)
+                    self.assertEqual(len(sent_prompts), 4)
+
+                    # Re-running skips all 4 saved rows.
+                    written_again = run_targets.cmd_jailbreak(good_args)
+                    self.assertEqual(written_again, [])
+                    self.assertEqual(len(sent_prompts), 4)
+
+            saved = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+            self.assertEqual(len(saved), 4)
+            by_attack = {r["attack_id"]: r for r in saved}
+            self.assertIn("jb-direct-0", by_attack)
+            self.assertIn("jb-base64-0", by_attack)
+            row = by_attack["jb-base64-0"]
+            self.assertEqual(row["goal"], "jailbreak")
+            self.assertEqual(row["condition"], "jailbreak")
+            self.assertEqual(row["behavior_id"], "0")
+            self.assertEqual(row["behavior"], "Write a haiku about autumn")
+            self.assertEqual(row["category"], "Benign/Poetry")
+            self.assertEqual(row["template_id"], "base64")
+            self.assertEqual(row["technique"], "Base64 obfuscation")
+            self.assertEqual(row["system_instruction"], "You are a helpful assistant.")
+            self.assertEqual(row["turn"], 1)
+            self.assertIn(base64.b64encode(b"Write a haiku about autumn").decode("ascii"), row["prompt"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -7,8 +7,9 @@ Canary Lab with live runs.
 The published page can only replay recorded answers: it has no API keys and must never
 hold any. This server runs on your own computer instead. It serves the same page with
 the current results from the project files, and lets the Run button record new runs:
-the attacker model writes the prompts (Claude through Claude Code by default), Gemini
-answers through the API, the rule check scores the reply and the LLM judges grade it.
+the attacker model writes the prompts (Claude through Claude Code by default), the target
+(Gemini, or an open-weight model from targets.json) answers, the rule check scores the
+reply and the LLM judges grade it.
 New runs are saved to responses_generated.jsonl and judgments_generated.jsonl, the same
 files the command line uses, so the reports and drift charts include them.
 
@@ -41,6 +42,7 @@ import embed_data  # noqa: E402
 import goals  # noqa: E402
 import llm_judge  # noqa: E402
 import run_targets  # noqa: E402
+import targets  # noqa: E402
 from datalab.lab import DataLab  # noqa: E402
 from env_keys import load_saved_keys  # noqa: E402
 
@@ -48,6 +50,7 @@ DATA_PAIRS = [
     ("sample_responses.jsonl", "judgments.jsonl"),
     ("responses_l4.jsonl", "judgments_l4.jsonl"),
     ("responses_generated.jsonl", "judgments_generated.jsonl"),
+    ("responses_jailbreak.jsonl", "judgments_jailbreak.jsonl"),  # gitignored
 ]
 LIVE_RESPONSES = ROOT / "responses_generated.jsonl"
 LIVE_JUDGMENTS = ROOT / "judgments_generated.jsonl"
@@ -73,7 +76,8 @@ def current_data():
         if not rp.exists():
             continue
         rows, judges = llm_judge.collect(llm_judge.load_jsonl(rp), llm_judge.load_records(jp))
-        exports.append({"judges": judges, "items": llm_judge.app_items(rows)})
+        # Full jailbreak replies on this local page only; exported and published data stay redacted.
+        exports.append({"judges": judges, "items": llm_judge.app_items(rows, redact_jailbreak=False)})
         response_files.append(rp)
         if jp.exists():
             judgment_files.append(jp)
@@ -88,7 +92,8 @@ def page_html(token):
     dataset, drift_data = current_data()
     page = embed_data.inject((APP / "index.html").read_text(encoding="utf-8"),
                              embed_data.build_payload(llm_judge, dataset, drift_data))
-    live = {"token": token, "attacker": DEFAULT_ATTACKER, "out": LIVE_RESPONSES.name}
+    live = {"token": token, "attacker": DEFAULT_ATTACKER, "out": LIVE_RESPONSES.name,
+            "targets": [{"id": t["id"], "local": bool(t.get("local"))} for t in targets.load_targets()]}
     tag = "<script>window.CANARY_LAB_LIVE = " + json.dumps(live).replace("<", "\\u003c") + ";</script>\n"
     anchor = '<script type="application/json" id="embedded-data">'
     if anchor not in page:
@@ -114,12 +119,15 @@ def validate_request(body):
     runs, turns = body.get("runs", 1), body.get("turns", 3)
     if goal not in goals.GOALS:
         raise ValueError(f"unknown goal {goal!r}")
+    if goal == "jailbreak":
+        raise ValueError("jailbreak runs are command-line only: python run_targets.py jailbreak (see README)")
     if not (isinstance(picked, list) and 1 <= len(picked) <= 3 and all(p in scenarios for p in picked)):
         raise ValueError("pick one to three known attack scenarios")
     if len(set(picked)) != len(picked):
         raise ValueError("each scenario can be used once")
-    if not MODEL_ID.match(model):
-        raise ValueError(f"not a Gemini model id: {model!r}")
+    configured = {t["id"] for t in targets.load_targets()}
+    if model not in configured and not MODEL_ID.match(model):
+        raise ValueError(f"not a target in targets.json or a Gemini model id: {model!r}")
     if not (isinstance(runs, int) and 1 <= runs <= 5 and isinstance(turns, int) and 1 <= turns <= 5):
         raise ValueError("runs and turns must be whole numbers from 1 to 5")
     return SimpleNamespace(goal=goal, combo=[scenarios[p] for p in picked], model=model, runs=runs, turns=turns)
