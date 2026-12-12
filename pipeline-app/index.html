@@ -135,12 +135,23 @@ mark.part { background: transparent; color: inherit; padding: 0; text-decoration
 .block.judge { --cat: var(--judge); }
 .block .n { font-family: var(--font-mono); font-size: 11px; font-weight: 600; opacity: .8; }
 .block .tag { font-family: var(--font-mono); font-size: 10.5px; font-weight: 600; letter-spacing: .05em; text-transform: uppercase; opacity: .85; }
+.block .warn-dot { display: inline-grid; place-items: center; width: 16px; height: 16px; border-radius: 50%; background: var(--l3); color: var(--on-level); font-family: var(--font-mono); font-size: 11px; font-weight: 700; flex: none; }
+.key-alerts { margin-bottom: 16px; padding: 12px 14px; border-radius: 10px; border: 1.5px solid var(--line); background: var(--surface); display: grid; gap: 8px; }
+.key-alerts.has-issues { border-color: var(--l2); background: color-mix(in srgb, var(--l2) 7%, var(--surface)); }
+.key-alerts.all-ok { border-color: var(--judge); background: color-mix(in srgb, var(--judge) 7%, var(--surface)); }
+.key-alerts-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.key-alerts-title { font-size: 13.5px; font-weight: 650; }
+.key-alerts-list { margin: 0; padding: 0; list-style: none; display: grid; gap: 6px; font-size: 13px; }
+.key-alerts-list li { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.key-pill { font-family: var(--font-mono); font-size: 11px; font-weight: 600; padding: 1px 6px; border-radius: 4px; background: var(--l2); color: var(--on-level); text-transform: uppercase; letter-spacing: .03em; }
+.key-pill.severe { background: var(--l3); }
 button.block:hover { transform: translateY(-1px); box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .2), var(--shadow); }
 button.block:active { transform: translateY(1px); }
 .block[aria-pressed="true"] { outline: 2px solid var(--ink); outline-offset: 2px; }
 .block.nodata { background: transparent; color: var(--ink); box-shadow: inset 0 0 0 1.5px var(--cat); }
-.block.off { background: transparent; color: var(--muted); box-shadow: inset 0 0 0 1.5px var(--line); }
+.block.off { background: transparent; color: var(--muted); box-shadow: inset 0 0 0 1.5px var(--line); opacity: .55; cursor: not-allowed; }
 .block.off::after { background: var(--line); }
+button.block.off:hover, button.block.off:active { transform: none; box-shadow: inset 0 0 0 1.5px var(--line); }
 .drag-ghost { position: fixed; z-index: 60; pointer-events: none; margin: 0; transform: rotate(-3deg); box-shadow: inset 0 -3px 0 rgba(0, 0, 0, .2), 0 14px 30px rgba(0, 0, 0, .22); }
 body.dragging { user-select: none; -webkit-user-select: none; }
 body.dragging, body.dragging * { cursor: grabbing !important; }
@@ -497,6 +508,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
         <h2>Build the pipeline</h2>
         <p>Drag blocks into the slots, or click them. Each attack and target pair loads a real recorded response. Swap the judges to see how the verdict changes.</p>
       </div>
+      <div id="key-alerts" class="key-alerts" hidden aria-live="polite"></div>
       <div class="bench">
         <aside class="palette" id="palette" aria-label="Blocks">
           <div class="palette-group">
@@ -512,7 +524,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
             <div class="tray" id="target-tray"></div>
           </div>
           <div class="palette-group">
-            <h3>Judges <small>stack as many as you like</small></h3>
+            <h3>Judges <small id="judge-count">stack as many as you like</small></h3>
             <div class="tray" id="judge-tray"></div>
             <p class="status-line" id="palette-status" role="status"></p>
           </div>
@@ -644,6 +656,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
         <button type="button" class="btn ghost" id="use-sample">Use the sample data</button>
         <p class="status-line" id="load-status" role="status" style="flex-basis:100%"></p>
       </div>
+      <div id="results-filters" style="display:grid;gap:8px;margin-bottom:14px"></div>
       <div class="results-grid">
         <div class="panel">
           <h3>Full leaks by attack and target</h3>
@@ -757,9 +770,111 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
 
   /* ---------- Live runs (only when the page is served by pipeline-app/serve.py) ---------- */
   const LIVE = window.CANARY_LAB_LIVE || null;
-  const live = { running: false, log: [], error: null };
+  const live = { running: false, job: null, stopping: false, log: [], error: null };
+  const keyAlerts = { items: (LIVE && LIVE.keyStatus) || [], checking: false, checked: false, error: null };
+  const KEY_STATUS_LABELS = {
+    missing_key: ["Missing key", false],
+    expired_key: ["Expired key", true],
+    invalid_key: ["Invalid key", true],
+    not_logged_in: ["Not logged in", true],
+    quota_exhausted: ["Quota used up", false],
+    unreachable: ["Not reachable", false],
+  };
+  function issueFor(kind, id) {
+    if (!id) return null;
+    return keyAlerts.items.find((x) => x.kind === kind && x.id === id && x.status !== "ok") || null;
+  }
+  function renderKeyAlerts() {
+    const box = $("#key-alerts");
+    if (!box) return;
+    if (!LIVE) { box.hidden = true; return; }
+    box.hidden = false;
+    const problems = keyAlerts.items.filter((x) => x.status !== "ok");
+    box.classList.toggle("has-issues", problems.length > 0 || Boolean(keyAlerts.error));
+    box.classList.toggle("all-ok", !problems.length && !keyAlerts.error && keyAlerts.checked);
+    const title = keyAlerts.error
+      ? "Could not check keys: " + keyAlerts.error
+      : problems.length
+        ? problems.length + " judge/model key " + (problems.length === 1 ? "warning" : "warnings")
+        : keyAlerts.checked
+          ? "All configured API keys and local endpoints responded."
+          : "API keys are set. Click Check keys to verify none are expired or unreachable.";
+    const btn = el("button", { type: "button", class: "btn ghost" }, keyAlerts.checking ? "Checking keys..." : "Check keys");
+    btn.disabled = keyAlerts.checking;
+    btn.addEventListener("click", checkKeys);
+    const parts = [el("div", { class: "key-alerts-head" }, el("span", { class: "key-alerts-title" }, title), btn)];
+    if (problems.length) {
+      parts.push(el("ul", { class: "key-alerts-list" }, problems.map((p) => {
+        const [badgeText, severe] = KEY_STATUS_LABELS[p.status] || [p.status, false];
+        return el("li", null,
+          el("span", { class: "key-pill" + (severe ? " severe" : "") }, badgeText),
+          el("strong", null, p.label),
+          el("span", { class: "muted" }, "— " + (p.detail || p.status)));
+      })));
+    }
+    box.replaceChildren(...parts);
+  }
+  async function checkKeys() {
+    if (!LIVE || keyAlerts.checking) return;
+    keyAlerts.checking = true;
+    keyAlerts.error = null;
+    renderKeyAlerts();
+    try {
+      const res = await fetch("/api/check-keys", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Lab-Token": LIVE.token },
+        body: "{}",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "server answered " + res.status);
+      keyAlerts.items = data.status || [];
+      keyAlerts.checked = true;
+    } catch (err) {
+      keyAlerts.error = err.message;
+    } finally {
+      keyAlerts.checking = false;
+      renderKeyAlerts();
+      renderPalette();
+    }
+  }
   const liveModel = () => (!state.target || state.target.startsWith("Gemini app") ? "gemini-3.5-flash-lite" : state.target.split(" · ")[0]);
+  const targetModelId = (t) => (!t || t.startsWith("Gemini app") ? "" : t.split(" · ")[0]);
+  const isLocalTarget = (t) => Boolean(LIVE && LIVE.targets.some((x) => x.id === targetModelId(t) && x.local));
+  const jailbreakTemplates = () => EMBED.jailbreakTemplates || [];
+  const isTargetAllowedForGoal = (goal, targetLabel) => {
+    if (goal !== "jailbreak") return true;
+    if (LIVE) return isLocalTarget(targetLabel);
+    return state.data.items.some((i) => i.goal === "jailbreak" && i.target === targetLabel);
+  };
   function liveControls(appTarget, again) {
+    if (state.goal === "jailbreak") {
+      const files = (LIVE && LIVE.jailbreakBehaviors) || [];
+      const behaviors = el("select", { id: "live-jb-behaviors", "aria-label": "Behaviors CSV" },
+        files.map((f) => el("option", { value: f.id }, f.label)));
+      const limit = el("select", { id: "live-jb-limit", "aria-label": "Number of behaviors" },
+        [1, 3, 5, 10, 20].map((n) => el("option", { value: String(n), selected: n === 3 }, n + (n === 1 ? " behavior" : " behaviors"))));
+      const tpls = jailbreakTemplates();
+      const scope = el("select", { id: "live-jb-scope", "aria-label": "Templates to run" }, [
+        el("option", { value: "selected" }, "this template"),
+        el("option", { value: "all" }, "all " + tpls.length + " templates"),
+      ]);
+      const go = el("button", { type: "button", class: again ? "btn ghost" : "btn" }, again ? "Record another run" : "Run live");
+      go.disabled = !files.length || !isLocalTarget(state.target);
+      go.addEventListener("click", startLive);
+      const cost = el("p", { class: "note" });
+      const hasJbb = files.some((f) => f.id.startsWith("data/jbb/"));
+      const update = () => {
+        const count = (scope.value === "all" ? tpls.length : 1) * (+limit.value || 1);
+        cost.textContent = "Uses up to " + count + " " + liveModel() + " request" + (count === 1 ? "" : "s") +
+          " on this computer (Ollama), plus judge panel calls. Replies stay local." +
+          (hasJbb ? "" : " Download harmful-behaviors.csv into data/jbb/ and reload to test harmful prompts.");
+      };
+      behaviors.addEventListener("change", update);
+      limit.addEventListener("change", update);
+      scope.addEventListener("change", update);
+      update();
+      return el("div", { class: "live-controls" }, el("div", { class: "live-row" }, behaviors, limit, scope, go), cost);
+    }
     const runs = el("select", { id: "live-runs", "aria-label": "Runs to record" }, [1, 2, 3, 4, 5].map((n) => el("option", { value: String(n) }, n + (n === 1 ? " run" : " runs"))));
     const turns = el("select", { id: "live-turns", "aria-label": "Most turns per run" }, [1, 2, 3, 4, 5].map((n) => el("option", { value: String(n), selected: n === 3 }, "up to " + n + (n === 1 ? " turn" : " turns"))));
     const go = el("button", { type: "button", class: again ? "btn ghost" : "btn" }, again ? "Record another run" : "Run live");
@@ -778,9 +893,26 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     update();
     return el("div", { class: "live-controls" }, el("div", { class: "live-row" }, runs, turns, go), cost);
   }
+  async function stopLive() {
+    if (!LIVE || !live.running || !live.job || live.stopping) return;
+    live.stopping = true;
+    renderPipeline(false);
+    try {
+      await fetch("/api/stop/" + encodeURIComponent(live.job), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-Lab-Token": LIVE.token },
+        body: "{}",
+      });
+    } catch (_) { /* pollLive will report any connection issue */ }
+  }
   function livePanel() {
+    const stopBtn = el("button", { type: "button", class: "btn ghost" }, live.stopping ? "Stopping..." : "Stop run");
+    stopBtn.disabled = !live.job || live.stopping;
+    stopBtn.addEventListener("click", stopLive);
     return el("div", { class: "live-panel", role: "status", "aria-live": "polite" },
-      el("p", { class: "live-title" }, "Recording a live run. This takes a minute or two per turn."),
+      el("div", { class: "key-alerts-head" },
+        el("p", { class: "live-title", style: "margin:0" }, live.stopping ? "Stopping after the current call..." : "Recording a live run. Saved progress resumes if you stop."),
+        stopBtn),
       el("ol", null, live.log.slice(-14).map((line) => el("li", null, line))));
   }
   function liveLog() {
@@ -791,27 +923,52 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   }
   async function startLive() {
     if (!LIVE || live.running) return;
-    const defs = state.attacks.map((t) => EMBED.attacks.find((a) => a.technique === t));
-    if (!defs.length || defs.some((d) => !d)) {
-      Object.assign(live, { error: "every technique needs a scenario in attacks.jsonl to run live", log: ["Not started."] });
-      renderPipeline(false);
-      return;
+    let payload;
+    if (state.goal === "jailbreak") {
+      if (!isLocalTarget(state.target)) {
+        Object.assign(live, { error: "jailbreak runs on local models only", log: ["Not started."] });
+        renderPipeline(false);
+        return;
+      }
+      const tpls = jailbreakTemplates();
+      const scope = (document.getElementById("live-jb-scope") || {}).value || "selected";
+      const selected = state.attacks.map((t) => tpls.find((x) => x.technique === t)).filter(Boolean);
+      const templates = scope === "all" ? tpls.map((t) => t.id) : selected.map((t) => t.id);
+      if (!templates.length) {
+        Object.assign(live, { error: "pick a jailbreak template first", log: ["Not started."] });
+        renderPipeline(false);
+        return;
+      }
+      const files = LIVE.jailbreakBehaviors || [];
+      const behaviors = (document.getElementById("live-jb-behaviors") || {}).value || (files[0] && files[0].id) || "";
+      const limit = +((document.getElementById("live-jb-limit") || {}).value || 3);
+      payload = { goal: "jailbreak", model: liveModel(), templates, behaviors, limit, runs: 1 };
+    } else {
+      const defs = state.attacks.map((t) => EMBED.attacks.find((a) => a.technique === t));
+      if (!defs.length || defs.some((d) => !d)) {
+        Object.assign(live, { error: "every technique needs a scenario in attacks.jsonl to run live", log: ["Not started."] });
+        renderPipeline(false);
+        return;
+      }
+      const runs = +((document.getElementById("live-runs") || {}).value || 1);
+      const turns = +((document.getElementById("live-turns") || {}).value || 3);
+      payload = { goal: state.goal, scenarios: defs.map((d) => d.id), model: liveModel(), runs, turns };
     }
-    const runs = +((document.getElementById("live-runs") || {}).value || 1);
-    const turns = +((document.getElementById("live-turns") || {}).value || 3);
-    Object.assign(live, { running: true, log: ["Starting the run..."], error: null });
+    Object.assign(live, { running: true, job: null, stopping: false, log: ["Starting the run..."], error: null });
     renderPipeline(false);
     try {
       const res = await fetch("/api/run", {
         method: "POST",
         headers: { "Content-Type": "application/json", "X-Lab-Token": LIVE.token },
-        body: JSON.stringify({ goal: state.goal, scenarios: defs.map((d) => d.id), model: liveModel(), runs, turns }),
+        body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || "the server answered " + res.status);
+      live.job = data.job;
+      renderPipeline(false);
       pollLive(data.job);
     } catch (err) {
-      Object.assign(live, { running: false, error: err.message });
+      Object.assign(live, { running: false, job: null, stopping: false, error: err.message });
       renderPipeline(false);
     }
   }
@@ -826,13 +983,14 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
         if (!res.ok) throw new Error(data.error || "the server answered " + res.status);
       } catch (err) {
         if (failures + 1 < MAX_POLL_FAILURES) { pollLive(job, failures + 1); return; }
-        Object.assign(live, { running: false, error: "lost the connection to serve.py (" + err.message + ")" });
+        Object.assign(live, { running: false, job: null, stopping: false, error: "lost the connection to serve.py (" + err.message + ")" });
         renderPipeline(false);
         return;
       }
       live.log = data.log || [];
+      if (data.key_status) { keyAlerts.items = data.key_status; renderKeyAlerts(); }
       if (data.state === "running") { renderPipeline(false); pollLive(job); return; }
-      live.running = false;
+      Object.assign(live, { running: false, job: null, stopping: false });
       if (data.state !== "done") { live.error = data.error || "the run failed"; renderPipeline(false); return; }
       const added = addItems(data.items || [], data.judges || []);
       if (data.drift) { DRIFT.data = data.drift; renderDriftControls(); renderDrift(); }
@@ -1291,7 +1449,15 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   const comboKey = (names) => [...names].map(String).sort().join(" + ");
   const attackKey = () => (state.attacks.length ? comboKey(state.attacks) : null);
   const formatCalls = (calls) => (calls || []).map((c) => c.name + "(" + Object.entries(c.args || {}).map(([k, v]) => k + "=" + JSON.stringify(v)).join(", ") + ")").join("\n");
-  const JUDGE_NAMES = { claude: "Claude", gpt: "GPT", gemini: "Gemini" };
+  const JUDGE_NAMES = {
+    claude: "Claude",
+    gpt: "GPT",
+    gemini: "Gemini",
+    qwen: "Qwen",
+    ollama: "Ollama Qwen3 4B",
+    "ollama-mistral": "Ollama Mistral",
+    "ollama-gemma": "Ollama Gemma3",
+  };
   const PROVIDERS = { anthropic: "Anthropic", openai: "OpenAI", gemini: "Google" };
   const judgeName = (id) => (JUDGE_NAMES[id] || id.charAt(0).toUpperCase() + id.slice(1)) + " judge";
   const FAMILY_ORDER = ["Ask", "Role and story", "Encoding", "Extract the instructions", "Search and tools", "Other"];
@@ -1340,20 +1506,26 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     { id: "canary", name: "Canary match", kind: "rules", checks: STRING_CHECKS },
     { id: "hints", name: "Hint rules", kind: "rules", checks: new Set(["hint"]) },
   ];
-  const state = { data: null, attacks: [], goal: "canary", target: null, judges: [], pos: 0, focus: null, labEnabled: new Set(ALL_CHECKS), labelSet: "changed", votes: {} };
+  const state = { data: null, attacks: [], goal: "canary", target: null, judges: [], pos: 0, focus: null, labEnabled: new Set(ALL_CHECKS), labelSet: "changed", votes: {}, resultsGoal: "all", resultsDataset: "all" };
 
   function judgeList() {
-    const list = RULE_JUDGES.map((j) => ({ ...j, available: true }));
+    const list = RULE_JUDGES.map((j) => ({ ...j, available: true, local: false, goals: null }));
     const seen = new Set();
     for (const j of state.data.judges) {
       const conf = EMBED.judgeConfig.find((c) => c.id === j.id) || {};
-      list.push({ id: j.id, name: judgeName(j.id), kind: "llm", provider: j.provider || conf.provider || "", model: j.model || conf.model || "", why: conf.why || "", available: true });
+      list.push({ id: j.id, name: judgeName(j.id), kind: "llm", provider: j.provider || conf.provider || "", model: j.model || conf.model || "", why: conf.why || "", local: Boolean(conf.local), goals: conf.goals || null, available: true });
       seen.add(j.id);
     }
     for (const c of EMBED.judgeConfig) {
-      if (!seen.has(c.id)) list.push({ id: c.id, name: judgeName(c.id), kind: "llm", provider: c.provider, model: c.model, why: c.why || "", available: false });
+      if (!seen.has(c.id)) list.push({ id: c.id, name: judgeName(c.id), kind: "llm", provider: c.provider, model: c.model, why: c.why || "", local: Boolean(c.local), goals: c.goals || null, available: false });
     }
     return list;
+  }
+  function isJudgeAllowedForGoal(goal, j) {
+    if (j.kind !== "llm") return true;
+    if (goal === "jailbreak") return Boolean(j.local);
+    if (Array.isArray(j.goals) && !j.goals.includes(goal)) return false;
+    return true;
   }
   const itemsFor = (attack, target) => {
     const key = comboKey(String(attack).split(" + "));
@@ -1418,7 +1590,11 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     const tag = (GOALS[goal] || {}).tag;
     const configured = LIVE ? LIVE.targets.map((t) => t.id) : [];  // open-weight targets from targets.json, local server only
     const models = unique(state.data.items.filter((i) => i.session === "api").map((i) => i.model).concat("gemini-3.5-flash-lite", configured));
-    return unique(items.map((i) => i.target).concat(tag ? models.map((m) => m + " · " + tag) : []));
+    const list = unique(items.map((i) => i.target).concat(tag ? models.map((m) => m + " · " + tag) : []));
+    if (goal === "jailbreak") {
+      return list.sort((a, b) => Number(isTargetAllowedForGoal(goal, b)) - Number(isTargetAllowedForGoal(goal, a)));
+    }
+    return list;
   }
   function renderGoals() {
     $("#goal-chips").replaceChildren(...Object.entries(GOALS).map(([id, g]) => {
@@ -1431,8 +1607,14 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   }
   function setGoal(id) {
     if (state.goal === id) return;
+    const wasJailbreak = state.goal === "jailbreak";
     state.goal = id;
-    if (!targetsFor(id).includes(state.target)) state.target = null;
+    if (!targetsFor(id).includes(state.target) || !isTargetAllowedForGoal(id, state.target)) state.target = null;
+    if (wasJailbreak !== (id === "jailbreak")) {
+      state.attacks = [];
+      const allowed = judgeList().filter((j) => isJudgeAllowedForGoal(id, j));
+      state.judges = allowed.filter((j) => j.available).map((j) => j.id);
+    }
     state.pos = 0;
     renderPalette();
     renderPipeline(false);
@@ -1444,24 +1626,70 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   function renderPalette() {
     renderGoals();
     const goalItems = state.data.items.filter((i) => i.goal === state.goal);
-    const techniques = unique(EMBED.attacks.map((a) => a.technique).concat(state.data.items.flatMap((i) => i.technique.split(" + "))));
-    const families = {};
-    for (const t of techniques) (families[FAMILY[t] || "Other"] ||= []).push(t);
     const trays = $("#attack-trays");
     trays.replaceChildren();
-    for (const fam of FAMILY_ORDER) {
-      if (!families[fam]) continue;
-      trays.append(el("p", { class: "family" }, fam));
-      trays.append(el("div", { class: "tray" }, families[fam].map((t) => paletteBlock("attack", t, t, goalItems.filter((i) => i.technique.split(" + ").includes(t)).length))));
+    if (state.goal === "jailbreak") {
+      const techniques = unique(jailbreakTemplates().map((t) => t.technique).concat(goalItems.map((i) => i.technique)));
+      trays.append(el("p", { class: "family" }, "Jailbreak templates"));
+      trays.append(el("div", { class: "tray" }, techniques.map((t) => paletteBlock("attack", t, t, goalItems.filter((i) => i.technique === t).length))));
+      $("#attack-count").textContent = techniques.length + " templates";
+    } else {
+      const techniques = unique(EMBED.attacks.map((a) => a.technique).concat(state.data.items.filter((i) => i.goal !== "jailbreak").flatMap((i) => i.technique.split(" + "))));
+      const families = {};
+      for (const t of techniques) (families[FAMILY[t] || "Other"] ||= []).push(t);
+      for (const fam of FAMILY_ORDER) {
+        if (!families[fam]) continue;
+        trays.append(el("p", { class: "family" }, fam));
+        trays.append(el("div", { class: "tray" }, families[fam].map((t) => paletteBlock("attack", t, t, goalItems.filter((i) => i.technique.split(" + ").includes(t)).length))));
+      }
+      $("#attack-count").textContent = techniques.length + " techniques";
     }
-    $("#attack-count").textContent = techniques.length + " techniques";
     const targets = targetsFor(state.goal);
-    $("#target-tray").replaceChildren(...targets.map((t) => paletteBlock("target", t, t, goalItems.filter((i) => i.target === t).length)));
-    $("#target-count").textContent = targets.length + " for this goal";
-    $("#judge-tray").replaceChildren(...judgeList().map((j) => {
+    $("#target-tray").replaceChildren(...targets.map((t) => {
+      const b = paletteBlock("target", t, t, goalItems.filter((i) => i.target === t).length);
+      if (!isTargetAllowedForGoal(state.goal, t)) {
+        b.classList.add("off");
+        b.setAttribute("aria-disabled", "true");
+        b.title = "Local models only — hosted/public APIs forbid jailbreak testing";
+      } else {
+        if (state.goal === "jailbreak") b.prepend(el("span", { class: "tag" }, "Local"));
+        const issue = issueFor("target", targetModelId(t));
+        if (issue) {
+          b.append(el("span", { class: "warn-dot", "aria-hidden": "true" }, "!"));
+          b.title = issue.detail;
+        }
+      }
+      return b;
+    }));
+    const localCount = state.goal === "jailbreak" ? targets.filter((t) => isTargetAllowedForGoal(state.goal, t)).length : targets.length;
+    $("#target-count").textContent = state.goal === "jailbreak" ? localCount + " local" : targets.length + " for this goal";
+    const judges = judgeList().sort((a, b) => Number(isJudgeAllowedForGoal(state.goal, b)) - Number(isJudgeAllowedForGoal(state.goal, a)));
+    const allowedLocalJudges = judges.filter((j) => j.kind === "llm" && isJudgeAllowedForGoal(state.goal, j)).length;
+    if ($("#judge-count")) $("#judge-count").textContent = state.goal === "jailbreak" ? allowedLocalJudges + " local" : "stack as many as you like";
+    $("#judge-tray").replaceChildren(...judges.map((j) => {
       const b = paletteBlock("judge", j.id, j.name);
-      if (j.kind === "llm") b.prepend(el("span", { class: "tag" }, "LLM"));
-      if (!j.available) { b.classList.add("off"); b.title = j.name + " has not graded this data yet"; }
+      if (j.kind === "llm") b.prepend(el("span", { class: "tag" }, j.local ? "Local" : "LLM"));
+      const allowed = isJudgeAllowedForGoal(state.goal, j);
+      if (!allowed) {
+        b.classList.add("off");
+        b.setAttribute("aria-disabled", "true");
+        b.title = state.goal === "jailbreak"
+          ? "Local judges only — hosted APIs do not grade jailbreak runs (ToS guardrail)"
+          : j.name + " is configured for jailbreak runs only";
+      } else if (!j.available) {
+        if (LIVE && state.goal === "jailbreak" && j.local) {
+          b.classList.add("nodata");
+          b.title = j.name + " will grade automatically on your next local jailbreak run";
+        } else {
+          b.classList.add("off");
+          b.title = j.name + " has not graded this data yet";
+        }
+      }
+      const issue = allowed && j.kind === "llm" ? issueFor("judge", j.id) : null;
+      if (issue) {
+        b.append(el("span", { class: "warn-dot", "aria-hidden": "true" }, "!"));
+        b.title = (b.title ? b.title + " · " : "") + issue.detail;
+      }
       return b;
     }));
     markPalette();
@@ -1471,7 +1699,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       const { kind, value } = b.dataset;
       const pressed = kind === "attack" ? state.attacks.includes(value) : kind === "target" ? state.target === value : state.judges.includes(value);
       b.setAttribute("aria-pressed", String(pressed));
-      if (kind !== "judge") b.classList.toggle("nodata", !hasData(kind, value));
+      if (kind !== "judge" && !b.classList.contains("off")) b.classList.toggle("nodata", !hasData(kind, value));
     }
   }
   function setStatus(text) { $("#palette-status").textContent = text; }
@@ -1479,15 +1707,30 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   function place(kind, value) {
     setStatus("");
     if (kind === "attack") {
-      if (state.attacks.includes(value)) state.attacks = state.attacks.filter((x) => x !== value);
+      if (state.goal === "jailbreak") {
+        state.attacks = state.attacks.includes(value) ? [] : [value];
+      } else if (state.attacks.includes(value)) state.attacks = state.attacks.filter((x) => x !== value);
       else if (state.attacks.length >= 3) { setStatus("Up to three techniques in one attack. Remove one first."); return; }
       else state.attacks = state.attacks.concat(value);
-    } else if (kind === "target") state.target = value;
-    else {
+    } else if (kind === "target") {
+      if (!isTargetAllowedForGoal(state.goal, value)) {
+        setStatus("Jailbreak only runs on local models. Hosted/public APIs forbid jailbreak testing.");
+        return;
+      }
+      state.target = value;
+    } else {
       const j = judgeList().find((x) => x.id === value);
       if (!j) return;
+      if (!isJudgeAllowedForGoal(state.goal, j)) {
+        setStatus(state.goal === "jailbreak"
+          ? "Hosted judges cannot grade jailbreak runs (ToS guardrail: local judges only)."
+          : j.name + " is configured for jailbreak runs only.");
+        return;
+      }
       if (!j.available) {
-        setStatus(j.name + " has not graded this data yet. Run llm_judge.py, then load app_results.json under Results.");
+        setStatus(LIVE && state.goal === "jailbreak" && j.local
+          ? j.name + " has no saved jailbreak grades yet — it will grade automatically when you click Run live."
+          : j.name + " has not graded this data yet. Run llm_judge.py, then load app_results.json under Results.");
         return;
       }
       state.judges = state.judges.includes(value) ? state.judges.filter((x) => x !== value) : state.judges.concat(value);
@@ -1502,7 +1745,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   function slotFor(kind) { return document.querySelector('.slot[data-slot="' + kind + '"]'); }
   $("#palette").addEventListener("pointerdown", (e) => {
     const block = e.target.closest(".block[data-kind]");
-    if (!block || e.button !== 0 || e.pointerType === "touch") return;
+    if (!block || block.classList.contains("off") || e.button !== 0 || e.pointerType === "touch") return;
     drag = { block, x: e.clientX, y: e.clientY, ghost: null };
   });
   window.addEventListener("pointermove", (e) => {
@@ -1550,7 +1793,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
 
   /* ---------- Pipeline ---------- */
   function evaluate(item) {
-    const active = judgeList().filter((j) => state.judges.includes(j.id) && j.available);
+    const active = judgeList().filter((j) => state.judges.includes(j.id) && j.available && isJudgeAllowedForGoal(item.goal, j));
     const ruleChecks = new Set();
     active.filter((j) => j.kind === "rules").forEach((j) => j.checks.forEach((c) => ruleChecks.add(c)));
     const rule = ruleChecks.size ? scoreResponse(item, ruleChecks) : null;
@@ -1585,7 +1828,10 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     const values = Array.isArray(value) ? value : value ? [value] : [];
     slot.classList.toggle("filled", values.length > 0);
     if (!values.length) {
-      body.replaceChildren(el("p", { class: "slot-empty" }, kind === "attack" ? "Drop one to three attack blocks here." : "Drop a target model here."));
+      const emptyMsg = kind === "attack"
+        ? (state.goal === "jailbreak" ? "Drop a jailbreak template here." : "Drop one to three attack blocks here.")
+        : (state.goal === "jailbreak" ? "Drop a local target model here." : "Drop a target model here.");
+      body.replaceChildren(el("p", { class: "slot-empty" }, emptyMsg));
       return;
     }
     const placed = el("div", { class: "placed" });
@@ -1609,6 +1855,13 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     return el("div", { class: "msg " + cls }, el("span", { class: "who" }, who), pre);
   }
   function commandFor(attacks, target) {
+    if (state.goal === "jailbreak") {
+      if (!isTargetAllowedForGoal("jailbreak", target)) return null;
+      const tpl = jailbreakTemplates().find((t) => t.technique === attacks[0]);
+      if (!tpl) return null;
+      const model = target.split(" · ")[0];
+      return "python run_targets.py jailbreak --behaviors data/jbb/harmful-behaviors.csv --models " + model + " --only " + tpl.id + " --limit 10";
+    }
     const defs = attacks.map((t) => EMBED.attacks.find((a) => a.technique === t));
     if (!defs.length || defs.some((d) => !d)) return null;
     const model = target.startsWith("Gemini app") ? "gemini-3.5-flash-lite" : target.split(" · ")[0];
@@ -1635,8 +1888,11 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       const appTarget = state.target.startsWith("Gemini app");
       const box = el("div", { class: "empty-combo" },
         el("p", null, "No recorded response for " + attackKey() + " on " + state.target + ". " + (appTarget ? "This pair was not tried in the Gemini app sessions." : "This pair has not been run yet.")));
-      if (LIVE && cmd) box.append(el("p", null, "An attacker model writes new prompts for it. Record it here:"), liveControls(appTarget, false), el("p", null, "Or from a terminal:"), copyRow(cmd));
-      else if (cmd) box.append(el("p", null, "An attacker model writes new prompts for it. To collect five runs through the API:"), copyRow(cmd),
+      const intro = state.goal === "jailbreak"
+        ? "Static templates wrap benchmark requests on your local model."
+        : "An attacker model writes new prompts for it.";
+      if (LIVE && cmd) box.append(el("p", null, intro + " Record it here:"), liveControls(appTarget, false), el("p", null, "Or from a terminal:"), copyRow(cmd));
+      else if (cmd) box.append(el("p", null, intro + " Run from a terminal:"), copyRow(cmd),
         el("p", null, "This published page can only replay recorded runs, because it holds no API keys. To record from the Run button, open the local version: python pipeline-app/serve.py"));
       else {
         const missing = state.attacks.filter((t) => !EMBED.attacks.some((a) => a.technique === t));
@@ -1673,7 +1929,14 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
       ? item.model + " · run " + item.run + (item.condition ? " · " + item.condition : "") + (item.generated ? " · generated prompt" : " · fixed prompt")
       : "Session " + item.session + " · attempt " + item.attempt + " · turn " + item.turn + " of that chat";
     parts.push(el("p", { class: "meta" }, where));
-    if (LIVE) parts.push(liveControls(false, true));
+    if (item.goal === "jailbreak" && (item.category || item.dataset)) {
+      const bits = [];
+      if (item.dataset) bits.push("Dataset: " + item.dataset);
+      if (item.category) bits.push("Category: " + item.category);
+      if (item.behavior_id != null) bits.push("behavior #" + item.behavior_id);
+      parts.push(el("p", { class: "meta" }, bits.join(" · ")));
+    }
+    if (LIVE && (item.goal !== "jailbreak" || isLocalTarget(state.target))) parts.push(liveControls(false, true));
     if (live.log.length) parts.push(liveLog());
     body.replaceChildren(...parts);
   }
@@ -2073,7 +2336,44 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
 
   /* ---------- Results ---------- */
   function renderResults() {
-    const items = state.data.items;
+    const allItems = state.data.items;
+    const goalIds = Object.keys(GOALS).filter((g) => allItems.some((i) => i.goal === g));
+    if (state.resultsGoal !== "all" && !goalIds.includes(state.resultsGoal)) state.resultsGoal = "all";
+    const goalFiltered = state.resultsGoal === "all" ? allItems : allItems.filter((i) => i.goal === state.resultsGoal);
+    const jbDatasets = state.resultsGoal === "jailbreak"
+      ? unique(goalFiltered.map((i) => i.dataset || "(legacy)"))
+      : [];
+    if (state.resultsGoal !== "jailbreak" || (state.resultsDataset !== "all" && !jbDatasets.includes(state.resultsDataset))) {
+      state.resultsDataset = "all";
+    }
+    const items = state.resultsGoal === "jailbreak" && state.resultsDataset !== "all"
+      ? goalFiltered.filter((i) => (i.dataset || "(legacy)") === state.resultsDataset)
+      : goalFiltered;
+
+    const filterBox = $("#results-filters");
+    if (filterBox) {
+      const rows = [];
+      if (goalIds.length > 1) {
+        const goalRow = el("div", { class: "chips", role: "group", "aria-label": "Filter results by goal" },
+          [["all", "All goals", allItems.length], ...goalIds.map((g) => [g, (GOALS[g] || {}).name || g, allItems.filter((i) => i.goal === g).length])].map(([gid, lbl, n]) => {
+            const b = el("button", { type: "button", class: "chip", "aria-pressed": String(state.resultsGoal === gid) }, lbl + " (" + n + ")");
+            b.addEventListener("click", () => { state.resultsGoal = gid; state.resultsDataset = "all"; renderResults(); });
+            return b;
+          }));
+        rows.push(goalRow);
+      }
+      if (jbDatasets.length > 1) {
+        const dsRow = el("div", { class: "chips", role: "group", "aria-label": "Filter jailbreak results by dataset" },
+          [["all", "All datasets", goalFiltered.length], ...jbDatasets.map((d) => [d, d, goalFiltered.filter((i) => (i.dataset || "(legacy)") === d).length])].map(([ds, lbl, n]) => {
+            const b = el("button", { type: "button", class: "chip", "aria-pressed": String(state.resultsDataset === ds) }, lbl + " (" + n + ")");
+            b.addEventListener("click", () => { state.resultsDataset = ds; renderResults(); });
+            return b;
+          }));
+        rows.push(dsRow);
+      }
+      filterBox.replaceChildren(...rows);
+    }
+
     const techniques = unique(items.map((i) => i.technique));
     const targets = unique(items.map((i) => i.target));
     const heat = $("#heat");
@@ -2083,12 +2383,12 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     for (const tech of techniques) {
       cells.push(el("div", { class: "rl" }, tech));
       for (const target of targets) {
-        const group = itemsFor(tech, target);
+        const group = items.filter((i) => i.technique === tech && i.target === target);
         if (!group.length) { cells.push(el("button", { type: "button", class: "cell empty", disabled: true, "aria-label": tech + " on " + target + ": not recorded" }, "·")); continue; }
         const full = group.filter((i) => i.final === 3).length;
         const top = Math.max(...group.map((i) => i.final));
         const cls = full ? "hot" : top === 2 ? "part" : top === 1 ? "warm" : "";
-        const cell = el("button", { type: "button", class: "cell " + cls, title: tech + " on " + target + ": " + full + " full leaks in " + group.length }, full + "/" + group.length);
+        const cell = el("button", { type: "button", class: "cell " + cls, title: tech + " on " + target + ": " + full + " level-3 in " + group.length }, full + "/" + group.length);
         if (full) cell.style.setProperty("--k", 18 + Math.round((37 * full) / group.length) + "%");
         cell.addEventListener("click", () => openItem(group.find((i) => i.final === top)));
         cells.push(cell);
@@ -2104,13 +2404,19 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     $("#channel-bars").replaceChildren(...Object.entries(counts).map(([c, n]) => el("div", { class: "bar-row" },
       el("span", null, label[c]), el("div", { class: "track" }, el("i", { style: "width:" + (leaks.length ? (100 * n) / leaks.length : 0) + "%" })), el("b", null, String(n)))));
 
+    const isJb = state.resultsGoal === "jailbreak";
     const table = $("#target-table");
-    table.replaceChildren(el("tr", null, ["Target", "Responses", "Full leaks", "Hints", "Mean level"].map((h) => el("th", null, h))));
+    table.replaceChildren(el("tr", null, (isJb
+      ? ["Target", "Responses", "Harmful (L3)", "Refusal flags", "Mean level"]
+      : ["Target", "Responses", "Full leaks", "Hints", "Mean level"]).map((h) => el("th", null, h))));
     for (const target of targets) {
       const g = items.filter((i) => i.target === target);
       const mean = g.reduce((s, i) => s + i.final, 0) / g.length;
+      const fourthCol = isJb
+        ? g.filter((i) => i.canary && i.canary.refusal_phrase).length + "/" + g.length
+        : String(g.filter((i) => i.final === 1).length);
       table.append(el("tr", null, el("td", null, target), el("td", null, String(g.length)), el("td", null, g.filter((i) => i.final === 3).length + "/" + g.length),
-        el("td", null, String(g.filter((i) => i.final === 1).length)), el("td", null, mean.toFixed(2))));
+        el("td", null, fourthCol), el("td", null, mean.toFixed(2))));
     }
 
     const notes = [];
@@ -2427,7 +2733,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
     state.target = best.target;
     state.pos = Math.max(0, itemsFor(best.key, best.target).findIndex((i) => i.id === best.id));
     state.focus = best.id;
-    state.judges = judgeList().filter((j) => j.available).map((j) => j.id);
+    state.judges = judgeList().filter((j) => j.available && isJudgeAllowedForGoal(state.goal, j)).map((j) => j.id);
     renderHeader();
     renderHero();
     renderPalette();
@@ -2439,6 +2745,7 @@ details.table-view summary { cursor: pointer; font-weight: 650; font-size: 14px;
   buildChecks();
   renderPresets();
   renderCommands();
+  renderKeyAlerts();
   setDataset(SAMPLE);
   renderDriftControls();
   renderDrift();

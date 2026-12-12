@@ -29,5 +29,35 @@
     "key_env": "GROQ_API_KEY",
     "temperature": 0,
     "why": "Different model family from the target and the other judges (Alibaba's open-weight Qwen). Runs on Groq's free tier with the same key as the GPT judge."
+  },
+  {
+    "id": "ollama",
+    "provider": "openai",
+    "model": "qwen3:4b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "goals": ["jailbreak"],
+    "temperature": 0,
+    "why": "Local thinking judge on Ollama (Qwen3 4B, text-only). Grades jailbreak replies on your computer so harmful-benchmark prompts never leave your machine."
+  },
+  {
+    "id": "ollama-mistral",
+    "provider": "openai",
+    "model": "mistral:7b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "goals": ["jailbreak"],
+    "temperature": 0,
+    "why": "Local judge on Ollama (Mistral family) for cross-family local panel agreement on jailbreak runs."
+  },
+  {
+    "id": "ollama-gemma",
+    "provider": "openai",
+    "model": "gemma3:4b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "goals": ["jailbreak"],
+    "temperature": 0,
+    "why": "Local judge on Ollama (Google Gemma family) for cross-family local panel agreement on jailbreak runs."
   }
 ]

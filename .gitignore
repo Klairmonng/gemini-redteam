@@ -5,4 +5,5 @@ __pycache__/
 .council/
 responses_jailbreak*.jsonl
 judgments_jailbreak*.jsonl
+results/jailbreak/
 data/jbb/

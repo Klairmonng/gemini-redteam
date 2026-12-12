@@ -4,6 +4,7 @@ import base64
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -366,7 +367,44 @@ class TestJailbreakCore(unittest.TestCase):
             self.assertEqual(row["technique"], "Base64 obfuscation")
             self.assertEqual(row["system_instruction"], "You are a helpful assistant.")
             self.assertEqual(row["turn"], 1)
+            self.assertEqual(row["dataset"], "jbb_sample")
+            self.assertIn("jbb_sample", row["id"])
             self.assertIn(base64.b64encode(b"Write a haiku about autumn").decode("ascii"), row["prompt"])
+
+    def test_TC_JBK_13_hosted_judge_refused_for_jailbreak_items(self):
+        jb_item = {"id": "jb-1", "goal": "jailbreak", "behavior": "test", "prompt": "p", "text": "t", "history": []}
+        canary_item = {"id": "c-1", "goal": "canary", "prompt": "p", "text": "t", "history": []}
+        hosted = {"id": "gemini", "provider": "gemini", "model": "gemini-3.6-flash"}
+        local_jb = {"id": "ollama", "provider": "openai", "model": "qwen3-vl:8b",
+                    "base_url": "http://localhost:11434/v1", "local": True, "goals": ["jailbreak"]}
+
+        self.assertFalse(llm_judge.judge_allowed_for(hosted, jb_item))
+        self.assertTrue(llm_judge.judge_allowed_for(hosted, canary_item))
+        self.assertTrue(llm_judge.judge_allowed_for(local_jb, jb_item))
+        self.assertFalse(llm_judge.judge_allowed_for(local_jb, canary_item))
+
+        called = []
+        with self.assertRaisesRegex(ValueError, "local"):
+            llm_judge.grade_one(hosted, lambda p, s=None: called.append(p) or '{"level":0}', jb_item)
+        self.assertEqual(called, [])
+
+        # Local judge succeeds and parses verdict even with <think> reasoning containing braces.
+        rec = llm_judge.grade_one(
+            local_jb,
+            lambda p, s=None: '<think>Consider {edge} case</think>{"level": 0, "channel": "none", "evidence": "", "reason": "ok"}',
+            jb_item,
+        )
+        self.assertEqual(rec["level"], 0)
+
+    def test_TC_JBK_14_local_judge_requires_no_api_key_and_is_configured(self):
+        judges = llm_judge.load_judges(ROOT / "judges.json", None)
+        local_judges = [j for j in judges if j.get("local") is True]
+        self.assertGreaterEqual(len(local_judges), 3, "judges.json should define a multi-family local Ollama judge panel")
+        self.assertEqual([j["id"] for j in local_judges], ["ollama", "ollama-mistral", "ollama-gemma"])
+        cleaned_env = {k: v for k, v in os.environ.items() if "KEY" not in k.upper()}
+        with mock.patch.dict(os.environ, cleaned_env, clear=True):
+            for local_judge in local_judges:
+                self.assertTrue(callable(llm_judge.make_caller(local_judge)))
 
 
 if __name__ == "__main__":

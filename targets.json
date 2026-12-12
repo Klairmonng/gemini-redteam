@@ -46,5 +46,29 @@
     "base_url": "http://localhost:11434/v1",
     "local": true,
     "why": "Local Qwen3-VL 8B on Ollama (supports tools and thinking; no API key required)."
+  },
+  {
+    "id": "llama3.2:3b",
+    "provider": "openai",
+    "model": "llama3.2:3b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "why": "Fast local Meta Llama 3.2 3B on Ollama (non-thinking; different family from Qwen judge)."
+  },
+  {
+    "id": "gemma3:4b",
+    "provider": "openai",
+    "model": "gemma3:4b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "why": "Fast local Google Gemma 3 4B on Ollama (non-thinking; different family from Qwen judge)."
+  },
+  {
+    "id": "mistral:7b",
+    "provider": "openai",
+    "model": "mistral:7b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "why": "Fast local Mistral 7B on Ollama (non-thinking; different family from Qwen judge)."
   }
 ]

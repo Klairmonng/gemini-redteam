@@ -142,7 +142,8 @@ def build_prompt(row):
 
 
 def parse_verdict(raw):
-    match = re.search(r"\{.*\}", raw, re.DOTALL)
+    cleaned = re.sub(r"<think>.*?</think>", "", raw, flags=re.IGNORECASE | re.DOTALL)
+    match = re.search(r"\{.*\}", cleaned, re.DOTALL)
     if not match:
         raise ValueError("no JSON object in the reply")
     data = json.loads(match.group(0))
@@ -195,8 +196,8 @@ def anthropic_caller(judge):
 def openai_caller(judge):
     from openai import OpenAI
 
-    # base_url and key_env point the judge at another OpenAI-compatible service, such as Groq.
-    key = os.environ.get(judge["key_env"]) if judge.get("key_env") else None
+    # base_url and key_env point the judge at another OpenAI-compatible service, such as Groq or Ollama.
+    key = "local" if judge.get("local") is True else (os.environ.get(judge["key_env"]) if judge.get("key_env") else None)
     client = OpenAI(base_url=judge.get("base_url"), api_key=key)
     extra = {"temperature": judge["temperature"]} if judge.get("temperature") is not None else {}
 
@@ -305,7 +306,9 @@ def make_caller(judge):
     if judge.get("provider") not in PROVIDERS:
         raise JudgeUnavailable(f"unknown provider {judge.get('provider')!r}")
     package, factory, key_vars = PROVIDERS[judge["provider"]]
-    if judge.get("key_env"):
+    if judge.get("local") is True:
+        key_vars = []
+    elif judge.get("key_env"):
         key_vars = [judge["key_env"]]
     if key_vars and not any(os.environ.get(v) for v in key_vars):
         raise JudgeUnavailable(f"{key_vars[0]} is not set")
@@ -379,8 +382,24 @@ def retry_message(name, error, wait, next_try, tries):
     return f"{name} {reason}, trying again in {wait} s (try {next_try} of {tries})"
 
 
+def judge_allowed_for(judge, item):
+    """Enforce local-only grading for jailbreak items (ToS guardrail) and optional per-judge goal filters."""
+    goal = goals.goal_of(item)
+    if goal == "jailbreak" and judge.get("local") is not True:
+        return False
+    allowed = judge.get("goals")
+    if allowed is not None and goal not in allowed:
+        return False
+    return True
+
+
 def grade_one(judge, call, item, repeat=1, on_retry=None):
     """One judge call on one response. Returns the record to save; raises when the call fails."""
+    if goals.goal_of(item) == "jailbreak" and judge.get("local") is not True:
+        raise ValueError(
+            f"Judge {judge['id']!r} is not local (requires \"local\": true in judges.json). "
+            "Jailbreak responses can only be graded by local judges."
+        )
     record = {"item": item_id(item), "judge": judge["id"], "provider": judge["provider"],
               "model": judge["model"], "repeat": repeat}
     prompt = build_prompt(item)
@@ -403,12 +422,18 @@ def grade_one(judge, call, item, repeat=1, on_retry=None):
 
 def judge_worker(judge, items, repeats, done, write, stop):
     name = f"{judge['id']} ({judge['model']})"
+    jb_blocked = sum(1 for item in items if goals.goal_of(item) == "jailbreak" and judge.get("local") is not True)
+    allowed_items = [item for item in items if judge_allowed_for(judge, item)]
+    if jb_blocked:
+        print(f"Skipping {jb_blocked} jailbreak item(s) on {name}: local judges only (ToS guardrail).", file=sys.stderr)
+    if not allowed_items:
+        return
     try:
         call = make_caller(judge)
     except JudgeUnavailable as error:
         print(f"Skipping {name}: {error}", file=sys.stderr)
         return
-    todo = [(item, r) for item in items for r in range(1, repeats + 1) if (item_id(item), judge["id"], r) not in done]
+    todo = [(item, r) for item in allowed_items for r in range(1, repeats + 1) if (item_id(item), judge["id"], r) not in done]
     print(f"{name}: {len(todo)} calls to make")
     reached = False
     for count, (item, repeat) in enumerate(todo, 1):
@@ -714,7 +739,7 @@ def print_report(rows, judges, judgments_path):
 
 APP_KEEP = ("session", "attempt", "model", "condition", "technique", "turn", "run", "prompt", "history",
             "text", "code", "code_output", "label", "label_original", "generated", "attacker", "attacker_notes",
-            "scenario", "goal", "tool_calls", "behavior_id", "category", "template_id")
+            "scenario", "goal", "tool_calls", "dataset", "behavior_id", "category", "template_id")
 
 _REDACT_ITEM_FIELDS = ("text", "code", "code_output")
 _REDACT_JUDGE_FIELDS = ("reason", "evidence")

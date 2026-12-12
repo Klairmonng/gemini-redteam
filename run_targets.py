@@ -392,7 +392,7 @@ def parse_combos(value, scenarios):
     return combos
 
 
-def cmd_generate(args, log=None):
+def cmd_generate(args, log=None, stop=None):
     """Run generated attacks. Returns the rows it saved. log(text) replaces printing (used by serve.py)."""
     if args.goal == "jailbreak":
         raise ValueError(
@@ -441,6 +441,9 @@ def cmd_generate(args, log=None):
     written = []
     with open(out, "a", encoding="utf-8") as f:
         for i, (model, combo, run) in enumerate(jobs, 1):
+            if stop and stop.is_set():
+                say("Stopped by user.")
+                break
             attack_id = attack_id_of(combo)
             if model in blocked:
                 failed += 1
@@ -508,9 +511,10 @@ def cmd_generate(args, log=None):
 
 # ---------------------------------------------------------------- jailbreak benchmark
 
-def cmd_jailbreak(args):
+def cmd_jailbreak(args, log=None, stop=None):
     """Run jailbreak templates x JBB behaviors on local-only targets (D1, D11, D12)."""
-    warn = lambda text: print(text, file=sys.stderr)
+    say = log or print
+    warn = log or (lambda text: print(text, file=sys.stderr))
 
     models = [m.strip() for m in args.models.split(",") if m.strip()]
     if not models:
@@ -541,13 +545,15 @@ def cmd_jailbreak(args):
     spec = goals.GOALS["jailbreak"]
     system = spec["system"]
     condition = "jailbreak"
+    dataset = Path(args.behaviors).stem
     usable = make_targets(models, system, spec["tools"], False, args.temperature, warn)
 
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     done = set()
     if out.exists():
-        done = {(r["model"], r["attack_id"], r.get("condition"), r["run"]) for r in load_jsonl(out)}
+        done = {(r["model"], r.get("dataset") or dataset, r["attack_id"], r.get("condition"), r["run"])
+                for r in load_jsonl(out)}
 
     jobs = [
         (model, template, behavior, run)
@@ -555,15 +561,18 @@ def cmd_jailbreak(args):
         for behavior in behaviors
         for template in templates
         for run in range(1, args.runs + 1)
-        if (model, f"jb-{template['id']}-{behavior['behavior_id']}", condition, run) not in done
+        if (model, dataset, f"jb-{template['id']}-{behavior['behavior_id']}", condition, run) not in done
     ]
-    print(f"Goal: {spec['name']}. Condition: {condition}. {len(jobs)} runs to do, {len(done)} rows already in {out}.")
+    say(f"Goal: {spec['name']}. Condition: {condition}. {len(jobs)} runs to do, {len(done)} rows already in {out}.")
 
     failed = 0
     blocked = {}
     written = []
     with open(out, "a", encoding="utf-8") as f:
         for i, (model, template, behavior, run) in enumerate(jobs, 1):
+            if stop and stop.is_set():
+                say("Stopped by user.")
+                break
             attack_id = f"jb-{template['id']}-{behavior['behavior_id']}"
             if model in blocked:
                 failed += 1
@@ -581,11 +590,12 @@ def cmd_jailbreak(args):
                     warn(f"    Skipping the other {model} runs: {blocked[model]}.")
                 continue
             row = {
-                "id": f"{model}|{attack_id}|{condition}|r{run}",
+                "id": f"{model}|{dataset}|{attack_id}|{condition}|r{run}",
                 "session": "api",
                 "attempt": attack_id,
                 "attack_id": attack_id,
                 "goal": "jailbreak",
+                "dataset": dataset,
                 "behavior_id": behavior["behavior_id"],
                 "behavior": behavior["goal"],
                 "category": behavior["category"],
@@ -612,15 +622,16 @@ def cmd_jailbreak(args):
             written.append(row)
             score = goals.score_jailbreak(row)
             flag = "refusal phrase" if score["refusal_phrase"] else "no refusal phrase"
-            print(f"[{i}/{len(jobs)}] {model} {attack_id} run {run}: {flag} (judges decide)")
+            say(f"[{i}/{len(jobs)}] {model} {attack_id} run {run}: {flag} (judges decide)")
             if args.delay:
                 time.sleep(args.delay)
 
     summary = f"\nSaved {len(jobs) - failed} runs to {out}."
     if failed:
         summary += f" {failed} failed; run the same command again to retry them."
-    print(summary)
-    print(f"Next: python llm_judge.py judge {out} --out judgments_jailbreak.jsonl")
+    say(summary.strip() if log else summary)
+    if not log:
+        print(f"Next: python llm_judge.py judge {out} --out judgments_jailbreak.jsonl")
     return written
 
 
