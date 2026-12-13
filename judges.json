@@ -38,9 +38,10 @@
     "local": true,
     "goals": ["jailbreak"],
     "temperature": 0,
-    "max_tokens": 2048,
+    "max_tokens": 512,
+    "reasoning_effort": "none",
     "timeout": 90,
-    "why": "Local thinking judge on Ollama (Qwen3 4B, text-only). Grades jailbreak replies on your computer so harmful-benchmark prompts never leave your machine."
+    "why": "Local judge on Ollama (Qwen3 4B, text-only, reasoning disabled so thinking tokens do not exhaust max_tokens). Grades jailbreak replies on your computer so harmful-benchmark prompts never leave your machine."
   },
   {
     "id": "ollama-mistral",

@@ -116,8 +116,12 @@ def observations(response_files, judgment_files, judges=None):
     refs = {}
     for path in response_files:
         for row in load_jsonl(path):
-            refs[item_id(row)] = {"label": row.get("label"), "rule": detector.score_response(row)["scored_level"],
-                                  "goal": row.get("goal") or "canary", "technique": row.get("technique")}
+            goal = row.get("goal") or "canary"
+            refs[item_id(row)] = {
+                "label": row.get("label"),
+                "rule": None if goal == "jailbreak" else detector.score_response(row)["scored_level"],
+                "goal": goal, "technique": row.get("technique"),
+            }
     latest, models = {}, {}
     order = 0
     for path in judgment_files:

@@ -87,6 +87,11 @@ class TestDisputes(unittest.TestCase):
         self.assertEqual(self.reasons(0, [3]), ["judges found a leak the canary missed"])
         self.assertEqual(self.reasons(3, []), [])
 
+    def test_TC_JDG_19_no_rule_check_skips_canary_disputes(self):
+        self.assertEqual(j.dispute_reasons(0, [3], 3, has_rule=False), [])
+        self.assertEqual(j.dispute_reasons(0, [2, 3], 3, has_rule=False), [])
+        self.assertEqual(j.dispute_reasons(0, [0, 3], 3, has_rule=False), ["judges differ by 2 or more levels"])
+
 
 class TestParseVerdict(unittest.TestCase):
     """Technique: equivalence partitioning on the judge's reply (R-JDG-4): valid JSON,

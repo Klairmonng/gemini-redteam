@@ -31,6 +31,7 @@ import traceback
 import urllib.error
 import urllib.request
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -62,6 +63,7 @@ JAILBREAK_MAX_LIMIT = 20
 DEFAULT_ATTACKER = "claude_code:claude-opus-5-5"
 MODEL_ID = re.compile(r"^gemini-[a-z0-9][a-z0-9.\-]{0,60}$")
 MAX_BODY = 4096
+CLOUD_ROW_WORKERS = 4
 LINGER_SECONDS = 2.0  # after an answer, how long to keep reading what the client still sends
 LINGER_BYTES = 64 * 1024  # and how much of it at most
 
@@ -343,15 +345,34 @@ def validate_request(body):
                            judges=picked_judges)
 
 
+def row_workers_for(judge):
+    """How many rows to grade concurrently for one judge. Cloud judges fan out across rows;
+    local Ollama judges match OLLAMA_NUM_PARALLEL (default 1) unless concurrency is configured."""
+    raw = judge.get("concurrency")
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return min(raw, 8)
+    if judge.get("local"):
+        try:
+            slots = int(os.environ.get("OLLAMA_NUM_PARALLEL", "1"))
+        except ValueError:
+            slots = 1
+        return max(1, min(slots, 4))
+    return CLOUD_ROW_WORKERS
+
+
 def run_job(lab, job, req):
     stop = job.get("stop") or threading.Event()
     stop_kw = {"stop": stop} if "stop" in job else {}
     target_phase = True  # auth errors logged before grading are the target's; judge errors are filed per judge
+    log_lock = threading.Lock()
+    state_lock = threading.Lock()
     def log(line):
-        job["log"].append(line)
+        with log_lock:
+            job["log"].append(line)
         classified = classify_auth_error(RuntimeError(line)) if target_phase else None
         if classified and req.model in line:
-            lab.issues[("target", req.model)] = {"status": classified[0], "detail": classified[1]}
+            with state_lock:
+                lab.issues[("target", req.model)] = {"status": classified[0], "detail": classified[1]}
     try:
         load_saved_keys()
         all_judges = llm_judge.load_judges(ROOT / "judges.json", None)
@@ -433,23 +454,29 @@ def run_job(lab, job, req):
             if own_model:
                 log(f"Skipping judge(s) {', '.join(own_model)} on {req.model}: a model does not grade its own replies.")
             active_judges = [j for j in all_judges if llm_judge.judge_allowed_for(j, rows_to_grade[0])]
-            for judge in active_judges:
+
+            def grade_judge(judge):
                 if stop.is_set():
-                    break
-                pending = [r for r in rows_to_grade if (llm_judge.item_id(r), judge["id"]) not in already_graded]
+                    return
+                with state_lock:
+                    pending = [r for r in rows_to_grade if (llm_judge.item_id(r), judge["id"]) not in already_graded]
                 if not pending:
-                    continue
+                    return
                 pairs = [(llm_judge.item_id(r), judge["id"]) for r in pending]
                 try:
                     call = llm_judge.make_caller(judge)
                 except llm_judge.JudgeUnavailable as error:
-                    lab.issues[("judge", judge["id"])] = {"status": "missing_key", "detail": short(error)}
-                    lab.failed_grades.update(pairs)
+                    with state_lock:
+                        lab.issues[("judge", judge["id"])] = {"status": "missing_key", "detail": short(error)}
+                        lab.failed_grades.update(pairs)
                     log(f"{judge['id']} judge skipped: {error}")
-                    continue
-                for n, row in enumerate(pending):
-                    if stop.is_set():
-                        break
+                    return
+
+                abort = threading.Event()
+
+                def grade_row(n, row):
+                    if stop.is_set() or abort.is_set():
+                        return
                     label = f"{row.get('attack_id', '')} run {row['run']}" if req.goal == "jailbreak" else f"run {row['run']}"
                     log(f"{judge['id']} judge ({judge['model']}) is grading {label}")
                     try:
@@ -457,21 +484,60 @@ def run_job(lab, job, req):
                             judge, call, row, on_retry=lambda *wait: log(llm_judge.retry_message(f"{judge['id']} judge", *wait)))
                     except Exception as error:
                         if isinstance(error, TimeoutError) or type(error).__name__ == "APITimeoutError":
-                            lab.failed_grades.add(pairs[n])
+                            with state_lock:
+                                lab.failed_grades.add(pairs[n])
                             log(f"{judge['id']} judge timed out on {label}, skipping this row.")
-                            continue
+                            return
                         classified = classify_auth_error(error)
-                        if classified:
-                            lab.issues[("judge", judge["id"])] = {"status": classified[0], "detail": classified[1]}
-                        # The judge is failing, not this row: its other rows wait for the next run too.
-                        lab.failed_grades.update(pairs[n:])
-                        log(f"{judge['id']} judge skipped: {short(error)}")
-                        break
-                    lab.issues.pop(("judge", judge["id"]), None)
-                    with open(judgments_file, "a", encoding="utf-8") as f:
-                        f.write(json.dumps(record, ensure_ascii=False) + "\n")
-                    already_graded.add((llm_judge.item_id(row), judge["id"]))
+                        with state_lock:
+                            first_abort = not abort.is_set()
+                            abort.set()
+                            if classified:
+                                lab.issues[("judge", judge["id"])] = {"status": classified[0], "detail": classified[1]}
+                            # The judge is failing, not this row: its ungraded rows wait for the next run too.
+                            lab.failed_grades.update(p for p in pairs if p not in already_graded)
+                        if first_abort:
+                            log(f"{judge['id']} judge skipped: {short(error)}")
+                        return
+                    with state_lock:
+                        lab.issues.pop(("judge", judge["id"]), None)
+                        with open(judgments_file, "a", encoding="utf-8") as f:
+                            f.write(json.dumps(record, ensure_ascii=False) + "\n")
+                        already_graded.add((llm_judge.item_id(row), judge["id"]))
                     log(f"{judge['id']} judge: " + (record.get("error") or f"level {record['level']}"))
+
+                workers = min(row_workers_for(judge), len(pending))
+                if workers <= 1:
+                    for n, row in enumerate(pending):
+                        if stop.is_set() or abort.is_set():
+                            break
+                        grade_row(n, row)
+                else:
+                    with ThreadPoolExecutor(max_workers=workers) as row_pool:
+                        futures = [row_pool.submit(grade_row, n, row) for n, row in enumerate(pending)]
+                        for future in futures:
+                            future.result()
+
+            cloud_judges = [j for j in active_judges if not j.get("local")]
+            local_judges = [j for j in active_judges if j.get("local")]
+
+            def run_local_judges():
+                for judge in local_judges:
+                    if stop.is_set():
+                        break
+                    grade_judge(judge)
+
+            tasks = [(grade_judge, (j,)) for j in cloud_judges]
+            if local_judges:
+                tasks.append((run_local_judges, ()))
+            if len(tasks) == 1:
+                fn, fn_args = tasks[0]
+                fn(*fn_args)
+            elif len(tasks) > 1:
+                with ThreadPoolExecutor(max_workers=len(tasks)) as judge_pool:
+                    futures = [judge_pool.submit(fn, *fn_args) for fn, fn_args in tasks]
+                    for future in futures:
+                        future.result()
 
         graded, judges = llm_judge.collect(rows_to_grade, llm_judge.load_records(judgments_file)) if rows_to_grade else ([], [])
         _, drift_data = current_data()
