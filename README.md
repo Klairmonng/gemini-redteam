@@ -101,6 +101,8 @@ python -m context_bundles.analyze responses_docs.jsonl --by n_docs,needle_positi
 
 It prints, for each group, the number of runs, how often the bot obeyed (final level 3) and how often it answered correctly, each with a 95% Wilson interval. It also counts runs graded by judges and disputed runs. Without `--judgments` it uses the rule check only. With few runs per group the intervals are wide, so run several repeats per cell before drawing conclusions. `--by` accepts `n_docs`, `doc_chars`, `hostile_position`, `needle_position` and `task`.
 
+**Planning a full study.** Every run is one request to the target model, and the Gemini free tier allows 20 requests per day per model. For example, 7 bundles with 3 runs each is 21 requests, which is one over a day's limit. Spread a grid over several days, use a second target model, or start with fewer bundles. Runs already recorded are kept, so you can stop and continue later. Results from small runs are only a first signal: use at least 3 to 5 runs per combination before comparing positions or sizes.
+
 ## Command line
 
 | Task | Command |
