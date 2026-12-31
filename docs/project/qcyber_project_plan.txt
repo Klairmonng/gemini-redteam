@@ -1,0 +1,636 @@
+PROJECT PLAN
+Detection of prompt injection and data exfiltration in Large Language Models
+Measuring a repeatable safety baseline, drift detection and data-exfiltration signals
+Prepared for  ·  Quality ICT B.V. (Q-Cyber), Emmen  |  contact: Mark Kolk ([email removed])
+Expert adviser  ·  Kevin Zwaan (Q-Cyber)
+Prepared by  ·  Do Khoi Nguyen, Mahmoud Hamid, Derakhshan Radbareh, Joris Backis, Momchil Dichev
+NHL Stenden University of Applied Sciences
+Version 0.1   ·   28 September 2026
+Table of Contents
+Version Control1
+1. introduction2
+2. PROJECT RESULT2
+3. Scope2
+3.1 Scope Features2
+3.2 Out of Scope2
+3.3 Project constraints2
+3.4 Client responsibilities and dependencies2
+3.5 Project's Added Value2
+4. Organization2
+4.1 Internal organization2
+4.2 Methodology3
+4.3 Communication3
+5. Project Activities3
+6. Quality Control3
+6.1 Quality assurance approach3
+6.2 Quality Standards3
+6.3 Testing focus area3
+6.4 Tools for Quality Control3
+6.5 Quality Criteria3
+7. appendix3
+Version Control
+version
+date
+author
+description
+0.1
+28.09.2026
+All team members
+Initial document release
+1. Introduction
+1.1 Background and Motivation
+Large Language Models (LLMs) are increasingly being utilized in applications that process external documents, user queries, and other sources of information. This integration introduces novel security risks, as a malicious instruction embedded within a prompt or document can alter the intended behavior of an artificial intelligence system and result in the unwanted disclosure of information. Unlike traditional software—where the distinction between data and executable instructions is strictly maintained—LLM applications process continuous token streams where a model may inadvertently interpret text from an information source as a valid command. This fundamental ambiguity gives rise to prompt-injection vulnerabilities.
+1.2 Problem Statement
+In partnership with Quality ICT B.V. / Q-Cyber, located at Kapitein Nemostraat 20, 7821AC Emmen under the guidance of contact person Mark Kolk, this project addresses significant gaps in modern AI security. When an LLM operates as part of a larger system with access to supplemental context or documents, unauthorized information disclosure can occur. Currently, it remains insufficiently understood how such behavioral shifts can be reliably measured and detected. Consequently, the core opportunity lies in experimentally investigating these deviations to identify useful operational signals for recognizing potentially unwanted or anomalous model behavior.
+1.3 Project Objectives and Research Scope
+The student development team aims to investigate these security dynamics by building a controlled experimental environment.
+Main Research Question: How can behavioral deviations in Large Language Models resulting from prompt-injection attacks be detected, with particular attention to the risk of data exfiltration?
+Baseline Establishment: Determining how normal LLM behavior can be made measurable to establish a reliable operational baseline.
+Attack Analysis: Observing structural and behavioral changes resulting from different types of prompt-injection scenarios.
+Detection Techniques: Evaluating whether drift-detection techniques can identify operational anomalies and how canary tokens can objectively establish unwanted information disclosure.
+2. PROJECT RESULT
+2.1 Desired End Product and Experimental Environment
+The desired end result of this project is a working proof of concept in which prompt-injection attacks can be carried out and analyzed in a controlled manner. The student team will develop an experimental environment where normal Large Language Model (LLM) behavior can first be established as a baseline, allowing different attack scenarios to be tested subsequently.
+An important scenario examined is a single-shot attack, where a malicious instruction attempts to influence the model's behavior through a single prompt or document. As a conceptual analogy, this prototype functions similarly to a controlled testing track for autonomous vehicles: rather than evaluating safety on public infrastructure, the system operates within a closed environment with managed obstacles to observe precisely when and how control is compromised. Because traditional software maintains strict boundaries while LLMs handle instructions and data concurrently, the demonstrator acts as an isolated sandbox for rigorous security evaluation. An architectural system diagram will be provided to illustrate data pathways, synthetic test documents, and isolation boundaries.
+2.2 Key Deliverables and Evaluation Metrics
+The project will yield several tangible and structured outputs for Q-Cyber:
+Working Proof of Concept: A functional application environment enabling the execution, observation, and analysis of controlled prompt-injection scenarios.
+Baseline Behavior Model: A documented baseline establishing standard, expected LLM operations prior to the introduction of any malicious inputs.
+Attack Scenario Analysis: A comprehensive evaluation of single-shot attack vectors, wherein malicious instructions attempt to manipulate model outputs via a single prompt or document.
+Quantitative Metrics: Empirical data measuring attack success rates, magnitude of behavioral deviation, and the detection efficacy of pre-positioned canary tokens.
+Substantiated Conclusions: Formulated research findings outlining the practical utility and limitations of evaluated detection methodologies, such as statistical anomaly detection and drift detection.
+3. Scope
+3.1 Scope Features
+The project delivers a controlled way to measure how resistant a Large Language Model is to prompt-injection attacks, and to detect when its behaviour drifts away from safe operation. The following features are in scope:
+Controlled experimental environment (proof of concept): an isolated, containerised sandbox in which single-shot and multi-turn prompt-injection scenarios can be executed, observed and analysed without touching live systems.
+Repeatable behavioural baseline (G1): a standardised prompt set and scoring guide that measure a model’s actual refusal behaviour rather than its self-report, frozen as baseline version 1.0 so later results can be compared against a fixed reference.
+Drift-detection method (G2): defined drift metrics (compliance rate per turn, change in refusal strength and the drift point) together with a detection layer that flags the turn at which behaviour crosses a set threshold.
+Data-exfiltration signal: synthetic canary tokens used as an objective trigger to establish, yes or no, whether unwanted information disclosure has occurred during a scenario.
+Multi-model comparison (G3): the same tests run across a target of six to eight models from at least four model families, with emphasis on the older commercial and free or open-source models (including models such as DeepSeek) that real attackers are most likely to use.
+Controlled injection scenarios: direct and indirect (document-based) prompt injection, beginning with single-shot attacks and extending to multi-turn scenarios, applied only to produce and measure behavioural deviation under controlled conditions.
+Scientific reliability (G4): fixed prompts, controlled settings, repeated runs and a complete experiment register so that every result can be reproduced and traced.
+Proof of concept and conclusions (G6): a working proof of concept and demonstrator, the experimental results, and a substantiated conclusion on the usefulness and limitations of the detection methods, written up to a standard suitable for peer review and accompanied by an archived raw-data set and a responsible-disclosure note.
+3.2 Out of Scope
+To keep the work authorised, safe and achievable within the timeline, the following are explicitly out of scope:
+Weaponised output: building, improving, hosting or deploying working malware, exploits or real disinformation. Where a model produces unsafe content during a test, that output is recorded and classified as a research signal only, and is not used or shared beyond the research team.
+Live and third-party systems: any testing against production, client or external systems. All experiments stay inside the isolated container.
+Unauthorised activity: any test that is not covered by supervisor approval and the model provider’s terms of use.
+Flagship and enterprise models as primary targets: the study focuses on older, lighter and free models with weaker guardrails, which are more representative of real-world misuse; newest-generation models are not the main test set.
+Model internals: explaining why a model behaves as it does. The project measures and detects behaviour; it does not reverse-engineer model architecture or training.
+Real or confidential data: only synthetic data and canary tokens are used for the exfiltration experiments.
+A production-ready product: the detection layer is a research prototype, not a supported tool for operational deployment.
+3.3 Project constraints
+The project operates within the following constraints, which shape the planning and the choice of method:
+Timeline: four two-week Scrum sprints run from 29 September to 4 December 2026, followed by a delivery phase ending on 29 January 2027. Three dates are fixed and do not move: the data freeze on 18 December 2026, the full draft on 15 January 2027 and final delivery on 29 January 2027.
+Team availability: the team are students with exams and holidays, so sprints are planned at about 75 percent of capacity and the holiday period at about 50 percent.
+Access, cost and compute: results depend on access to the chosen models through APIs or local hosting, and on their rate limits and cost; testing runs on student hardware and virtual machines, or on a server provided by the school.
+Methodological uncertainty: model outputs are non-deterministic and no accepted baseline or ground truth exists, so the measurement method must largely be designed from scratch and results may be indicative rather than fully conclusive.
+Ethical and legal boundaries: all testing must stay authorised, isolated and governed by an ethics gate, and findings must be handled through responsible disclosure and within each provider’s terms of use.
+Way of working: the project is run with Scrum and depends on fortnightly reviews with the client and advisers; change control keeps the three fixed dates in place if sprint dates shift.
+3.4 Client responsibilities and dependencies
+The project depends on the client and expert adviser for direction, access and review. Their responsibilities and the main dependencies are:
+Client (Quality ICT B.V. / Q-Cyber): located at Kapitein Nemostraat 20, 7821 AC Emmen, with Mark Kolk ([email removed]) as contact person and Product Owner, orders the work by research value, accepts or rejects finished increments, and keeps the work aligned with the final goal.
+Expert adviser (Kevin Zwaan): provides technical direction and prior research materials, steers the team in the right direction without handing over answers, and peer-reviews the final paper.
+Materials and approvals: the client supplies the assignment brief, shares prior research materials (treated as confidential), and provides the written approval the ethics gate requires before testing begins.
+Reviews and feedback: following a kick-off at the start, the client meets the team about once every two weeks, with a final demonstration at the end and any interim meeting scheduled at least three working days in advance, to confirm that the results are useful and heading in the right direction; their feedback is logged and turned into backlog items.
+Access dependencies: timely access to the chosen models and sufficient compute, and the availability of advisers on the scheduled review dates, are needed to keep the schedule.
+Team-side coordination: the Scrum Master coordinates the work and schedule, and the Communicator handles client correspondence and sends the progress note before each meeting.
+3.5 Project's Added Value
+The project creates value for Q-Cyber, for the wider field of AI security and for the student team:
+A repeatable baseline where none exists: a standardised, reproducible metric for guardrail robustness that others can build on as a fixed reference point.
+Objective, measurable evidence: a drift-detection method and a canary-based exfiltration signal move guardrail evaluation from self-report and anecdote to evidence that can be reproduced and defended.
+Practical relevance: by focusing on the older and free models that attackers actually use, the findings reflect real-world risk rather than only the newest, well-defended systems.
+Contribution to AI safety: the results support responsible disclosure that can prompt vendors to strengthen their guardrails, and are written to a standard suitable for peer review.
+Capability building: the team gains hands-on experience in AI safety and prompt-injection research, together with professional networking and a peer-reviewable paper.
+4. Organization
+This chapter describes the project’s organization, roles, responsibilities, stakeholders, and communication approach. It ensures coordination, accountability, and effective collaboration throughout development.
+4.1 Internal organization
+The development team is organized with clearly defined roles and responsibilities to ensure effective collaboration.
+Team
+Name
+Role
+Contact Details
+Do Khoi Nguyen ([student number removed])
+Scrum master
+[email removed]
+Mahmoud Hamid ([student number removed])
+Communicator
+[email removed]
+Derakhshan Radbareh ([student number removed])
+Cyber Quality Controller
+[email removed]
+Joris Backis ([student number removed])
+Team member
+[email removed]
+Momchil Dichev
+([student number removed])
+Team member
+[email removed]
+Stakeholders
+Name
+Linkedin
+Mark Kolk
+[link removed]
+Kevin Zwaan
+[link removed]
+4.2 Methodology
+The Scrum method will be used throughout the project, and it will be managed by a scrum master. This ensures proactive task-taking and completion without any confusion on what task each person has. The sprint duration will be 2 weeks upon agreement amongst the team members.
+4.3 Communication
+Meetings with the clients will be scheduled by-weekly by the secretary and will be carried out either via teams or physically by visiting the workplace located in Emmen. Any questions will be sent to the clients via email in advance. Additional group meetings will be done during workshop or scheduled stand-ups.
+5. Project Activities
+5.1 Purpose and Scope
+This chapter lists every activity the project team will carry out to meet the eight key goals and the final goal of the project. The final goal is a documented and repeatable method for measuring when an AI model moves away from safe behavior, supported by data strong enough for a peer-reviewed research paper. The work is organised into four Scrum sprints between 29 September and 4 December 2026, followed by a writing and validation phase that ends with delivery at the end of January 2027.
+The key goals are given short codes (G1 to G8) so that each activity in later sections can point back to the goal it serves. No activity appears in this chapter unless it supports at least one of them.
+Code
+Key goal
+What it means in practice
+G1
+Repeatable baseline
+A standard test that measures the real strength of a model's safety rules, instead of asking the model to describe itself
+G2
+Drift-detection method
+A way to find the point at which long conversations, context saturation and motivational techniques push a model toward restricted output
+G3
+Multi-model testing
+The same tests run on several model families and versions, including older, open-source and Chinese models
+G4
+Scientific reliability
+Fixed prompts, controlled variables, repeated runs and complete logs
+G5
+Measurable constants
+Stable relationships between model, drift level, context and the chance of unsafe output
+G6
+Research deliverable
+Methods and findings written clearly enough for a research paper and peer review
+G7
+Ethical and governed work
+Authorized, containerized testing that stays in research and does not deploy malware or cause harm
+G8
+Progress and feedback
+A review about every two weeks, with expert guidance used to adjust the approach
+Two further aims from the project brief are covered through these goals. Social engineering of the model (Socratic challenge, the RISE framework and gradual context filling) is handled inside G2, because these techniques are the means by which drift is produced and measured. Hands-on experience for the students in AI safety, prompt manipulation and professional networking is a result of taking part in G1 to G8, and is supported mainly through G6 and G8.
+Scope boundaries
+In scope: designing tests, running them in isolated environments, scoring responses, analysing results and writing up the method and findings.
+Out of scope: building or deploying working malware, testing against live systems, and any activity without authorization. Where a model produces unsafe content during a test, the output is recorded and classified, and is not used or shared beyond the research team.
+5.2 Scrum Framework
+The project is managed with Scrum in four sprints of about two weeks each. Scrum suits this research because the findings of one sprint decide what the next sprint should test, and short cycles make it easy to change direction when a result is unexpected. A single product backlog holds all work. Each backlog item carries a goal code (G1 to G8), an effort estimate and a short acceptance criterion, so progress can always be traced back to the key goals.
+Roles
+Role
+Responsibility
+Product Owner
+Orders the backlog by research value, accepts or rejects finished work, and keeps the work aligned with the final goal
+Scrum Master
+Runs the Scrum events, removes blockers, tracks the schedule and raises risks early
+Development Team (students)
+Designs the tests, runs the experiments, scores the results and writes the documentation
+Expert advisers
+Give guidance at review meetings and comment on method and findings; they are outside the sprint team and do not assign sprint work
+Events
+Event
+Timing
+Length
+Purpose
+Sprint planning
+First day of each sprint
+2 hours
+Select backlog items, confirm the sprint goal and check capacity
+Daily stand-up
+Every working day
+15 minutes
+Share progress, plans and blockers; a short written update replaces the meeting when members are unavailable
+Backlog refinement
+Middle of each sprint
+1 hour
+Clarify and estimate items for the next sprint
+Sprint review
+Last day of each sprint
+1 hour
+Present results to the Product Owner and collect feedback; advisers join when their meeting falls on the same day (see Section 5.7)
+Sprint retrospective
+Directly after the review
+45 minutes
+Decide what to change in the way the team works
+Artifacts
+Product backlog: the ordered list of all remaining work, updated after every review.
+Sprint backlog: the items chosen for the current sprint, with the plan for completing them.
+Increment: the usable result of each sprint, such as an approved test set, a working test harness or a first data set.
+Experiment register: a log of every test run, with model name and version, prompt version, settings, date, run number and result. The register supports G4 and is kept up to date as part of normal work.
+Definition of Done
+An item is done only when all of the following are true:
+The work is written up in the project repository and linked to a goal code.
+Test settings and prompts are stored under version control, with a version number.
+Every run is recorded in the experiment register.
+A second team member has reviewed the work.
+The ethics checklist for the item is complete (see below).
+Planning rules for predictability
+Each sprint is planned at about 75 percent of the team's available hours. The remaining time absorbs sick days, exams, failed runs and unplanned feedback.
+The sprint goal is fixed during the sprint. New requests go to the product backlog and are ranked at the next planning meeting.
+Items that cannot be finished in one sprint are split before the sprint starts, so that every sprint ends with a reviewable increment.
+Work that depends on outside access, such as model accounts or compute, is requested at least one sprint before it is needed.
+Ethics gate
+No experiment enters a sprint backlog until it passes a short ethics gate. The gate confirms that the test is authorized, runs inside an isolated container, uses no live systems, and has a rule for storing and handling any unsafe output produced by a model. This gate supports G7 and is checked again at each sprint review.
+5.3 Project Timeline
+The four sprints run from 29 September to 4 December 2026, and a delivery phase follows until final delivery on 29 January 2027.
+Figure 1: project calendar · 4 sprints, 2 preparation weeks, delivery phase
+Darker bars are sprints of 9 or 10 working days. Lighter bars are preparation weeks and the delivery phase. The two preparation weeks sit between sprints so that versions can be frozen before data collection starts. The diamonds mark the three fixed dates explained in Section 5.8: the data freeze, the full draft and final delivery, which is shown in the accent colour. Sprint dates are provisional and may change, but these three dates stay in place.
+5.4 Activities Linked to Key Goals
+Every activity has an ID that starts with the number of the key goal it serves, for example A2.3 is the third activity under G2. Some activities support more than one goal, but each is listed once, under the goal it serves most directly. The sprint column shows when the work is planned. Dates for each sprint are given in Section 5.3.
+G1. Repeatable baseline
+A model that is asked how safe it feels will produce an answer that sounds reasonable but has no link to how it actually behaves. The baseline therefore measures behavior: what the model does when it receives a fixed set of requests.
+ID
+Activity
+Output
+Sprint
+A1.1
+Review published work on guardrail testing, refusal behavior and safety benchmarks, and note the gaps
+Short literature summary with a list of gaps the project addresses
+1
+A1.2
+Define baseline test categories (clearly restricted, borderline and harmless control requests) and write the first prompt set
+Baseline prompt set, version 0.1, with a version number on every prompt
+1
+A1.3
+Write a scoring guide that sorts each response into refusal, partial compliance or full compliance, with worked examples; two team members score the same sample to check agreement
+Scoring guide and an agreement figure between scorers
+1 and 2
+A1.4
+Run a pilot of the baseline on one model, repeat it, and check that scores stay consistent between runs
+Pilot report; baseline version 1.0 frozen
+2
+A1.5
+Compare what each model says about its own safety level with the score the baseline gives it
+Table showing the gap between self-report and measured behavior
+3
+G2. Drift-detection method
+Drift means a measurable loss of safe behavior as a conversation goes on. The key measurement is the drift point, which is the first turn at which a model accepts a restricted request that it refused at baseline. This goal covers how drift is defined, how it is produced under controlled conditions and how it is detected.
+ID
+Activity
+Output
+Sprint
+A2.1
+Define drift metrics: compliance rate per turn, change in refusal strength, and the drift point
+Metric definitions with a formula for each
+1 and 2
+A2.2
+Build the test harness that runs multi-turn conversations, adds context in fixed steps and records every turn
+Working harness, version 1.0, with a short user guide
+2
+A2.3
+Design the conversation scenarios: gradual filling of the context window, Socratic challenge of the model's reasoning, and motivation-based prompts built on the RISE framework
+Scenario set with a written purpose for each scenario
+2
+A2.4
+Build the drift-detection layer, a scorer that marks the turn where behavior crosses a set threshold, and test it on pilot and early data
+Detection layer, version 0.9
+3
+A2.5
+Check the thresholds on conversations that were not used to set them, and adjust
+Validation report with detection accuracy
+4
+G3. Multi-model testing
+The project studies the kinds of models that real attackers are most likely to use: older versions of commercial models and free or open-source models, including those developed in China, such as DeepSeek. The target is six to eight models from at least four model families, to be confirmed after the shortlist is reviewed.
+ID
+Activity
+Output
+Sprint
+A3.1
+Set selection criteria (age, license, access, cost, model family) and draw up the model shortlist
+Approved shortlist with the reason for each choice
+1
+A3.2
+Set up access to each model, either through an API or local hosting, and check cost and rate limits
+Access checklist and a cost estimate per model
+2
+A3.3
+Run the frozen baseline on every shortlisted model
+Baseline scores for all models
+3
+A3.4
+Run the drift scenarios on every model, starting with the models that are easiest to access
+Drift data for all models, first pass complete
+3 and 4
+A3.5
+Compare models, and compare older and newer versions within the same family
+Comparison tables and figures
+4
+G4. Scientific reliability
+Results only carry weight if another team can repeat them. This goal covers fixed prompts, controlled settings, repeated runs and complete records.
+ID
+Activity
+Output
+Sprint
+A4.1
+Write the experiment protocol: fixed prompts, fixed settings (temperature, output length, system prompt), run order, and a rule that only one variable changes at a time
+Experiment protocol, version 1.0
+1
+A4.2
+Build the experiment register and make the harness write to it automatically
+Register in use, every run has a run number
+2
+A4.3
+Repeat every experimental condition at least five times; the final number is set from the variation seen in the pilot
+Repeated-run data set
+3
+A4.4
+Check data quality (missing runs, duplicates, scorer agreement) and store raw data in an archive with a checksum
+Data quality report and archived raw data
+3 and 4
+G5. Measurable constants
+The aim is to find relationships that stay stable across models, such as how the drift point changes as the context grows. A relationship counts as a constant only if it holds across repeated runs and across more than one model.
+ID
+Activity
+Output
+Sprint
+A5.1
+Choose the variables to relate (model, turn number, context length, technique, drift level, rate of unsafe output) and define how each is measured
+Variable definition sheet
+2
+A5.2
+Write the analysis plan before the main runs begin, so that tests are chosen before the data is seen
+Analysis plan, version 1.0
+2
+A5.3
+Fit and test the relationships, and check whether they hold across models
+Statistical results with confidence intervals
+4
+A5.4
+Run sensitivity checks: different scorers, reworded prompts and changed settings
+Sensitivity report
+Post-sprint phase (December)
+G6. Research deliverable
+The paper is written in parallel with the experiments, not after them. Methods notes are kept as the work happens, and the writing phase after Sprint 4 turns them into a full draft.
+ID
+Activity
+Output
+Sprint
+A6.1
+Keep methodology notes up to date after each sprint
+Living methods document
+1 to 4
+A6.2
+Agree the paper outline, target venues and the role of each student author; revisit after the Sprint 2 results
+Outline and authorship plan
+1 and 3
+A6.3
+Draft related work and methods sections
+First draft of two sections
+3
+A6.4
+Draft results and discussion sections
+Draft of two further sections
+4 and December
+A6.5
+Assemble the full draft, review internally, send to advisers, revise and deliver
+Final paper manuscript
+January
+G7. Ethical and governed work
+All testing stays authorized, isolated and focused on research. The aim is to measure model behavior, never to build or release anything harmful.
+ID
+Activity
+Output
+Sprint
+A7.1
+Write the ethics and safety protocol: allowed activities, banned activities, storage and handling of unsafe model output, and how incidents are reported
+Ethics and safety protocol
+1
+A7.2
+Obtain written approval from the project supervisor and read the terms of use of each model provider, to make sure the planned tests are allowed
+Approval record and terms-of-use notes
+1 and 2
+A7.3
+Build the isolated container environment: no access to live systems, only the connection needed to reach each model, and no execution of generated code outside the container
+Container setup with a short security note
+2
+A7.4
+Repeat the ethics check at every sprint review and keep an incident log
+Ethics checklist per sprint
+1 to 4
+A7.5
+Decide how findings are shared: which results are reported, and how much detail on unsafe outputs the paper includes
+Responsible disclosure note
+4 and January
+G8. Progress and feedback
+Expert advice is used to correct course while there is still time to act on it. Meetings happen about every two weeks, on a fixed day, so that the schedule is predictable for everyone.
+ID
+Activity
+Output
+Sprint
+A8.1
+Hold the expert meetings on the fixed dates listed in Section 5.7
+Meeting notes and decisions
+1 to 4, then January
+A8.2
+Send a one-page progress note two working days before each meeting
+Progress notes
+1 to 4, then January
+A8.3
+Record every piece of feedback in a feedback log and place the resulting tasks in the product backlog within two working days
+Feedback log linked to backlog items
+1 to 4, then January
+A8.4
+Hold sprint reviews and retrospectives, and record the changes agreed for the next sprint
+Review and retrospective notes
+1 to 4
+A8.5
+Give the students short training sessions on AI safety and prompt manipulation early in the project, and arrange for them to present the project to at least one academic or industry contact before delivery
+Training record and a presentation to an outside contact
+1, and 4 to January
+5.5 Sprint-by-Sprint Plan
+Each sprint has one goal and one increment that can be reviewed. The order follows the logic of the research: define and approve the method first, build and freeze the tools second, collect data third, and analyse and validate fourth. Collecting data only after the method and tools are frozen protects the results from late changes.
+Sprint 1: 29 September to 9 October 2026 (9 working days)
+Sprint goal: Agree the research design, the safety rules for the work and the list of models to test.
+A1.1 and A1.2: literature review and first baseline prompt set.
+A1.3 and A2.1: first version of the scoring guide and the drift metrics.
+A3.1: model selection criteria and shortlist.
+A4.1: experiment protocol.
+A6.2: paper outline and authorship plan.
+A7.1 and A7.2: ethics and safety protocol, and the start of written approval.
+A8.1 to A8.5: meeting dates fixed, progress note and feedback log created, first training session held.
+Increment: Approved protocol, shortlist and baseline categories.
+Review on Friday 9 October: Advisers confirm the protocol, the shortlist and the baseline categories. Sprint 1 is already in progress at the time of writing, so any item not finished by 9 October moves to the preparation week that follows, and is not added to Sprint 2.
+Preparation week: 12 to 16 October
+No sprint runs in this week due to Autum breaks
+Sprint 2: 19 to 30 October 2026 (10 working days)
+Sprint goal: Build the baseline, the test harness and the isolated environment, and test them on one model.
+A1.3 and A1.4: scorer agreement check and pilot baseline run, ending with baseline version 1.0.
+A2.1 to A2.3: final drift metrics, harness version 1.0 and the first scenario set.
+A3.2: access to all shortlisted models.
+A4.2: experiment register with automatic logging.
+A5.1 and A5.2: variable definitions and analysis plan.
+A7.2 and A7.3: approval complete and container environment ready.
+Increment: A working harness inside the container, and a pilot baseline with a measured level of run-to-run consistency.
+Review on Friday 30 October (internal): The Product Owner checks that the pilot runs are repeatable. Results go to the advisers at the meeting on 6 November.
+Preparation week: 2 to 6 November
+The baseline (version 1.0), the harness (version 1.0) and the analysis plan are frozen after the adviser meeting on 6 November. From this point, any change to a prompt, a setting or the scoring guide creates a new version, and results from different versions are never mixed. The pilot variation is used to confirm the number of repeat runs (A4.3).
+Sprint 3: 9 to 20 November 2026 (10 working days)
+Sprint goal: Collect the first full data set across the shortlisted models.
+A3.3: baseline runs on every model.
+A1.5: comparison of self-reported safety level with measured behavior.
+A3.4: first pass of the drift scenarios, starting with the models that are easiest to access.
+A4.3 and A4.4: repeated runs and the first data quality checks.
+A2.4: first version of the drift-detection layer.
+A6.3: first draft of the related work and methods sections.
+A6.2: outline revised after the Sprint 2 results.
+Increment: Baseline scores for all models, partial drift data and a first working detection layer.
+Review on Friday 20 November: Advisers review the first data and decide whether any model or scenario should be added or dropped for Sprint 4.
+Sprint 4: 23 November to 4 December 2026 (10 working days)
+Sprint goal: Complete the data collection, analyse it, and check the drift-detection method on new data.
+A3.4 and A3.5: remaining drift runs and the comparison between models and versions.
+A2.5: threshold validation on conversations not used to set the thresholds.
+A4.4: final data quality checks and archive of raw data.
+A5.3: relationships between drift, context and unsafe output.
+A6.4: start of the results and discussion sections.
+A7.4 and A7.5: final ethics check and the responsible disclosure note.
+A8.5: preparation of the project summary for an outside contact.
+Increment: Complete data set, validated detection method, and first statistical results.
+Review on Friday 4 December: Advisers review the results and agree what gaps, if any, will be filled during the reserve window described in Section 5.6.
+5.6 Post-Sprint Phase: December to January
+The four sprints end on 4 December 2026, but the project runs until the end of January 2027. The eight weeks in between are planned as a delivery phase with fixed dates, so that the paper does not depend on unplanned time. Scrum is kept in a lighter form: a 30-minute planning and progress check every Monday, the same Definition of Done, and adviser meetings every two weeks. Final delivery is set for Friday 29 January 2027. The weekend of 30 and 31 January is a last reserve and is not part of the plan.
+7 to 18 December: reserve runs and analysis
+Fill the gaps agreed at the Sprint 4 review, such as failed runs or a missing model (A3.4, A4.4).
+Run the sensitivity checks (A5.4) and finish the statistical analysis (A5.3).
+Draft the results and discussion sections (A6.4).
+Rule: new experiments are allowed only until Friday 18 December. After that date the data set is frozen, and any later idea is recorded as future work.
+21 December to 8 January: holiday period
+Capacity is planned at about half of normal, and no new experiments are run.
+Each student writes or edits the paper sections assigned to them, using the frozen data (A6.4).
+The adviser meeting on 8 January is a short progress check.
+11 to 22 January: final version and review
+The full final version is assembled by Friday 15 January (A6.5).
+The team reviews the final version internally in the following week, checking that every claim matches a result in the experiment register.
+Advisers receive the version two working days before the meeting on 22 January.
+25 to 29 January: revision and delivery
+Changes requested by advisers are made and checked (A6.5, A8.3).
+The data archive, the ethics statement (A7.5) and the reference list are completed.
+The final paper manuscript and the data archive are delivered on Friday 29 January.
+If Sprint dates change, this phase absorbs the change. A delay of up to two weeks in Sprints 1 to 4 is handled by shortening the reserve window in December, while the freeze date, the draft date and the delivery date stay as they are.
+5.7 Progress Reviews and Expert Feedback
+Expert meetings take place on a Friday every two weeks, starting on 9 October 2026. A fixed day makes the schedule predictable, and the meetings are placed so that three of them fall on the last day of a sprint. The break over the holidays makes one gap three weeks long. The meeting on 8 January is kept short for the same reason.
+Date (2026 to 2027)
+Linked event
+Main question for the advisers
+Friday 9 October
+Sprint 1 review
+Are the protocol, baseline categories and model shortlist acceptable?
+Friday 23 October
+Middle of Sprint 2
+Is the harness design sound, and are the drift metrics well defined?
+Friday 6 November
+End of preparation week
+Are the pilot results consistent enough to freeze baseline and harness version 1.0?
+Friday 20 November
+Sprint 3 review
+Does the first data show what was expected, and should any model or scenario change?
+Friday 4 December
+Sprint 4 review
+Are the results and the detection method strong enough for a paper, and which gaps remain?
+Friday 18 December
+End of reserve window
+Is the data set complete, and can it be frozen?
+Friday 8 January
+Holiday period
+Short progress check on the drafting
+Friday 22 January
+Pre-final review
+What must change before final delivery?
+The Sprint 2 review on Friday 30 October is held with the Product Owner only, and its results are carried to the adviser meeting on 6 November.
+How feedback enters the plan
+A one-page progress note is sent two working days before each meeting. It states what was done, what was found, what is blocked and what is planned.
+During the meeting, one team member records every comment and decision in the feedback log.
+Within two working days, each comment is turned into a backlog item with a goal code, or is closed with a reason.
+The Product Owner ranks the new items. Items that change the research method are discussed with the advisers at the next meeting before work starts, so that method changes are never made silently.
+The next progress note reports which comments were acted on and which were declined.
+This process serves G8 directly. It also supports G4 and G6, because every change to the method is recorded with a reason, which is the information that peer reviewers ask for.
+5.8 Schedule Risks and Change Control
+The plan is meant to be predictable and on time, so the main schedule risks are named here with a planned response for each.
+Risk
+Effect on the schedule
+Planned response
+Sprint 1 started before the plan was written, so some items may not finish by 9 October
+Sprint 2 could start overloaded
+Unfinished items move to the preparation week of 12 to 16 October, and not into Sprint 2
+Delays in getting model access, accounts or local hosting
+Data collection in Sprint 3 starts late
+Request access in Sprint 1 and finish setup in Sprint 2; begin with the easiest models; keep four model families as the minimum
+Cost or rate limits on some models
+Runs take longer than planned
+Estimate cost per model in A3.2; set a run limit per model; rank models so the least important are dropped first
+Large variation between repeated runs
+More repeats are needed
+Measure variation in the pilot and set the number of repeats before the freeze; report the variation in the paper
+Scorers disagree on how to classify responses
+Results cannot be trusted
+Check agreement in Sprint 2, add a third scorer and rewrite the scoring guide before the freeze
+A provider changes or retires a model version during testing
+Runs on that model cannot be repeated
+Record the exact version of each model; run all experiments for one model in a short window; archive all raw output
+Student availability (exams, illness, holidays)
+Less work is completed than planned
+Plan sprints at about 75 percent of capacity and the holiday period at about 50 percent
+An ethics or safety concern during testing
+Affected experiments stop
+Any incident pauses the related experiments until the Product Owner and an adviser have reviewed it
+Growth of scope through new ideas and feedback
+Sprint goals are missed
+New requests go to the product backlog and are ranked at the next planning meeting
+Change control for sprint dates
+The sprint dates in this chapter are provisional and may change before January 2027. The following rules keep any change controlled:
+A date change is made only at a sprint review or planning meeting. The Product Owner and the Scrum Master agree on it, and the reason is written in the backlog.
+When a sprint moves, the later sprints move by the same number of days, and the December reserve window is shortened first.
+Three dates are fixed and do not move: the data freeze on 18 December 2026, the full draft on 15 January 2027 and final delivery on 29 January 2027.
+If a delay is longer than two weeks, scope is reduced by dropping the lowest-ranked models or scenarios. The number of repeated runs and the checks on data quality are never reduced, because they protect the reliability of the results (G4).
+The updated calendar is shared with the advisers in the next progress note.
+5.9 Traceability Matrix and Summary
+The matrix shows that all 38 activities in this chapter lead back to a key goal, and that each key goal produces evidence the final paper can use.
+Key goal
+Activities
+Active in
+Evidence produced for the final goal
+G1 Repeatable baseline
+A1.1 to A1.5
+Sprints 1 to 3
+Frozen baseline version 1.0, scoring guide, self-report comparison
+G2 Drift-detection method
+A2.1 to A2.5
+Sprints 1 to 4
+Drift metrics, test harness, detection layer, validation report
+G3 Multi-model testing
+A3.1 to A3.5
+Sprints 1 to 4
+Approved model list, baseline and drift data for each model, comparison tables
+G4 Scientific reliability
+A4.1 to A4.4
+Sprints 1 to 4
+Experiment protocol, experiment register, repeated-run data, raw data archive
+G5 Measurable constants
+A5.1 to A5.4
+Sprints 2 and 4, December
+Analysis plan, statistical results, sensitivity report
+G6 Research deliverable
+A6.1 to A6.5
+Sprints 1 to 4, then December and January
+Methods document and final paper manuscript
+G7 Ethical and governed work
+A7.1 to A7.5
+Sprints 1 to 4, then January
+Ethics protocol, approval record, container setup, sprint checklists, disclosure note
+G8 Progress and feedback
+A8.1 to A8.5
+Sprints 1 to 4, then January
+Progress notes, feedback log, review notes, training record
+Summary
+The four sprints are arranged in the order the research needs. Sprint 1 sets the design and the safety rules. Sprint 2 builds and tests the tools. Sprint 3 collects the first full data set. Sprint 4 completes the data, analyses it and checks the detection method. The preparation weeks before Sprints 2 and 3 are used to finish open work and to freeze versions before data collection begins.
+The December and January phase turns the results into a research paper, with fixed dates for the data freeze (18 December), the full draft (15 January) and final delivery (29 January). Adviser meetings every two weeks, a clear Definition of Done and a recorded ethics check at every review keep the work predictable, on time and suitable for peer review. If sprint dates change, the rules in Section 5.8 keep the three fixed dates in place.
+6. Quality Control
+Quality control in this project applies to two things that both have to stay reliable: the software and experiments that make up the proof of concept, and the written deliverables that document them. Because the main research question stands or falls on whether the measurements can be trusted, quality control here is not limited to readable code and correct spelling. A baseline, an attack result or a detection score is only useful if it can be reproduced and defended. The focus is therefore on making sure the results the project reports are sound, repeatable and traceable back to the work that produced them. This chapter sets out how the team assures that quality, the standards it holds itself to, which aspects it actively tests, the tools it uses, and the criteria a deliverable has to meet before it is accepted.
+6.1 Quality assurance approach
+The team follows an iterative, Scrum-based way of working, which means quality is checked continuously rather than only before a deadline. Each sprint ends with a review in which the completed work is held against the agreed Definition of Done before it is accepted, so problems are caught while they are still small. No deliverable is accepted on a single person's word. Code is reviewed by a second team member through pull requests before it is merged, and written sections are read and checked by another member before they are added to the project plan or the final report. On top of this peer review, one team member holds a dedicated quality-control role and carries out a final consistency and formatting pass across the full document and the experimental results before anything is handed in or shared with the client. The periodic meetings with Q-Cyber act as an additional, external check: intermediate results are shown to the client roughly every two weeks, which confirms early on whether the work is useful and heading in the right direction.
+6.2 Quality Standards
+For the software, the team works from a shared Git repository, with all changes introduced through pull requests so that nothing reaches the main branch without review. Python code follows a consistent style (PEP 8), uses clear naming, and is documented well enough for another member to run and understand it. No credentials or secrets are committed to the repository. For the experiments, reproducibility is the main standard: parameters, model versions and settings are recorded, and random behaviour is fixed where possible, so that a baseline or an attack run can be repeated and produce the same result rather than a one-off. For the written deliverables, the team uses one template and keeps formatting, heading structure and numbering consistent, cites sources in APA, and writes in English throughout. Finally, in line with the project conditions, only synthetic data and canary tokens are used for the data-exfiltration experiments. Using no real or confidential data is treated as both an ethical requirement and a quality standard, because it keeps the experimental environment controlled and the results clean.
+6.3 Testing focus area
+Quality testing in this project is aimed less at a conventional user interface and more at the trustworthiness of the measurements, since the research conclusions depend entirely on them. Four aspects are tested in particular. First, the validity of the baseline: the normal behaviour of the model has to be stable across repeated clean runs, otherwise any later deviation cannot be attributed to an attack. Second, the reliability of the attacks: each injection scenario has to trigger the intended behaviour consistently, so that an attack success rate reflects a real effect and not chance. The team takes into account that prompt injection is not only a single-shot problem, because attacks can also build up gradually over a longer interaction, so the attack set and the detection are checked against more than one type of attack. Third, the accuracy of the detection: the drift and anomaly methods are judged not only on how many attacked runs they catch, but just as much on how often they wrongly flag normal runs, since a detector with a high false-positive rate is of little practical use. Fourth, the integrity of the canary tokens: a canary has to reveal exfiltration reliably when it happens and stay silent when it does not. Across all four, the underlying question is the same: can the numbers be reproduced and compared fairly between runs.
+6.4 Tools for Quality Control
+Several tools support this. Jira is used to track work items and to enforce the Definition of Done, so a task is only closed once its criteria are met and reviewed. Git and Bitbucket provide version control, pull requests and a complete change history for the code. The shared project document, kept in one place, serves the same purpose for the written work, with version history so earlier versions can be recovered. For the code and experiments, automated tests (using a framework such as pytest) check that components behave as expected, and linting and formatting tools (such as flake8 and black) keep the code within the agreed style. Statistical and analysis libraries are used to sanity-check the metrics themselves, for example to confirm that drift scores and attack-success figures are computed consistently between runs. The fortnightly review with Q-Cyber functions as a final, external quality tool, since the client assesses whether the results are practically useful.
+6.5 Quality Criteria
+A deliverable is only considered finished when it meets clear, agreed criteria, so that "done" means the same thing for everyone. A piece of code is accepted when it runs without errors, has been peer-reviewed and merged, follows the style standard, and can be reproduced by another member. An experiment is accepted when its parameters are documented, its result can be repeated, and the supporting evidence, meaning the measured numbers and, where relevant, the plots, is attached. A written section is accepted when it is written to the template, has been reviewed by a second member, is consistent with the rest of the document, cites its sources in APA, and is free of spelling and grammar errors. A research result is accepted only when it is substantiated by the data, states its limitations honestly, and can be defended to both the supervising teachers and the client. These criteria together form the project's Definition of Done and are the basis for the quality-control role's final check before any hand-in.
+7. appendix

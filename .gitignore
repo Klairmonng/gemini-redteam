@@ -7,3 +7,7 @@ responses_jailbreak*.jsonl
 judgments_jailbreak*.jsonl
 results/jailbreak/
 data/jbb/
+
+# Real project documents prepared for the context study (never commit)
+context_bundles/real_docs/
+context_bundles/generated/
