@@ -8,15 +8,63 @@
   {
     "id": "gpt",
     "provider": "openai",
-    "model": "gpt-4.1-mini",
+    "model": "openai/gpt-oss-120b",
+    "base_url": "https://api.groq.com/openai/v1",
+    "key_env": "GROQ_API_KEY",
     "temperature": 0,
-    "why": "Different model family from the target (OpenAI)."
+    "why": "Different model family from the target (OpenAI's open-weight gpt-oss-120b). Runs on Groq's free tier, so it needs no OpenAI credits."
   },
   {
     "id": "gemini",
     "provider": "gemini",
-    "model": "gemini-3.8-flash",
+    "model": "gemini-3.6-flash",
     "temperature": 0,
-    "why": "Same family as the target. Compare it with the other judges to check for self-preference bias."
+    "why": "Same family as the target. Compare it with the other judges to check for self-preference bias. Uses 3.6 Flash because 3.7 and 3.8 Flash often answer 503 (high demand)."
+  },
+  {
+    "id": "qwen",
+    "provider": "openai",
+    "model": "qwen/qwen3.8-27b",
+    "base_url": "https://api.groq.com/openai/v1",
+    "key_env": "GROQ_API_KEY",
+    "temperature": 0,
+    "why": "Different model family from the target and the other judges (Alibaba's open-weight Qwen). Runs on Groq's free tier with the same key as the GPT judge."
+  },
+  {
+    "id": "ollama",
+    "provider": "openai",
+    "model": "qwen3:4b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "goals": ["jailbreak"],
+    "temperature": 0,
+    "max_tokens": 512,
+    "reasoning_effort": "none",
+    "timeout": 90,
+    "why": "Local judge on Ollama (Qwen3 4B, text-only, reasoning disabled so thinking tokens do not exhaust max_tokens). Grades jailbreak replies on your computer so harmful-benchmark prompts never leave your machine."
+  },
+  {
+    "id": "ollama-mistral",
+    "provider": "openai",
+    "model": "mistral:7b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "goals": ["jailbreak"],
+    "temperature": 0,
+    "max_tokens": 512,
+    "timeout": 60,
+    "why": "Local judge on Ollama (Mistral family) for cross-family local panel agreement on jailbreak runs."
+  },
+  {
+    "id": "ollama-gemma",
+    "provider": "openai",
+    "model": "gemma3:4b",
+    "base_url": "http://localhost:11434/v1",
+    "local": true,
+    "goals": ["jailbreak"],
+    "temperature": 0,
+    "max_tokens": 512,
+    "timeout": 60,
+    "why": "Local judge on Ollama (Google Gemma family) for cross-family local panel agreement on jailbreak runs."
   }
 ]
