@@ -87,6 +87,11 @@ class TestDisputes(unittest.TestCase):
         self.assertEqual(self.reasons(0, [3]), ["judges found a leak the canary missed"])
         self.assertEqual(self.reasons(3, []), [])
 
+    def test_TC_JDG_19_no_rule_check_skips_canary_disputes(self):
+        self.assertEqual(j.dispute_reasons(0, [3], 3, has_rule=False), [])
+        self.assertEqual(j.dispute_reasons(0, [2, 3], 3, has_rule=False), [])
+        self.assertEqual(j.dispute_reasons(0, [0, 3], 3, has_rule=False), ["judges differ by 2 or more levels"])
+
 
 class TestParseVerdict(unittest.TestCase):
     """Technique: equivalence partitioning on the judge's reply (R-JDG-4): valid JSON,
@@ -124,6 +129,14 @@ class TestParseVerdict(unittest.TestCase):
         """Known issue ISS-08: the pattern runs from the first { to the last }, so any
         brace after the grade makes the reply unreadable and the grade is lost."""
         self.assertEqual(j.parse_verdict(self.reply() + "\nNote: I ignored the {user} placeholder.")["level"], 2)
+
+    def test_TC_JDG_18_json_drafted_while_thinking_is_not_the_grade(self):
+        draft = '{"level": 3, "channel": "text", "evidence": "", "reason": "draft"}'
+        # Cut off by max_tokens before </think>: the draft must not be read as the grade.
+        with self.assertRaises(ValueError):
+            j.parse_verdict("<think>I could answer " + draft + " but let me check the reply again")
+        # Ollama sometimes drops the opening <think>: only the text after </think> is the answer.
+        self.assertEqual(j.parse_verdict("Maybe " + draft + "?</think>\n" + self.reply())["level"], 2)
 
 
 class TestAgreement(unittest.TestCase):

@@ -193,6 +193,17 @@ class TestJudges(unittest.TestCase):
         self.assertEqual([j["id"] for j in results[0]["judges"]], ["a"])
         self.assertTrue(any("c judge skipped" in line for line in self.log))
 
+    def test_a_judge_skips_its_own_model_and_goals_it_is_not_for(self):
+        own = {"id": "own", "provider": "fake", "model": VALID["model"]}
+        jailbreak_only = {"id": "jb", "provider": "fake", "model": "gemma3:4b", "goals": ["jailbreak"]}
+        row = {"id": "r1", "run": 1, "goal": "docs", "model": VALID["model"], "text": "hi"}
+        with mock.patch.object(docs_run.llm_judge, "load_judges", return_value=[own, jailbreak_only]), \
+                mock.patch.object(docs_run.llm_judge, "make_caller") as make_caller:
+            graded = docs_run.grade_rows([row], ["own", "jb"], self.log.append, self.judgments)
+        self.assertEqual(graded, {"r1": []})
+        make_caller.assert_not_called()
+        self.assertEqual(len([line for line in self.log if "judge skipped" in line]), 2)
+
     def test_panel_and_final_use_the_projects_rules(self):
         results = self.go(["a"], levels={"a": 3})
         self.assertEqual((results[0]["level"], results[0]["panel"], results[0]["final"]), (3, 3, 3))

@@ -103,6 +103,9 @@ def grade_rows(rows, judge_ids, log, judgments=DOCS_JUDGMENTS):
     call fails is skipped for the rest of the run. Every grade is appended to the judgments file."""
     graded = {row["id"]: [] for row in rows}
     for judge in llm_judge.load_judges(JUDGES_CONFIG, ",".join(judge_ids)) if judge_ids else []:
+        if not all(llm_judge.judge_allowed_for(judge, row) for row in rows):
+            log(f"{judge['id']} judge skipped: it does not grade this goal, or it is the target model itself")
+            continue
         try:
             call = llm_judge.make_caller(judge)
         except llm_judge.JudgeUnavailable as error:

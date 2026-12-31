@@ -64,6 +64,12 @@ class TestDryRun(unittest.TestCase):
             self.call(goal="refund")
         self.assertIn("generate", str(ctx.exception))
 
+    def test_jailbreak_goal_is_refused_by_run(self):
+        # run accepts hosted targets, so it must not be a way around the local-only check.
+        with self.assertRaises(SystemExit) as ctx:
+            self.call(goal="jailbreak")
+        self.assertIn("jailbreak command", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
