@@ -1,0 +1,399 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<meta name="referrer" content="no-referrer">
+<title>Conversation labelling sheet</title>
+<style>
+  :root {
+    --bg: #f6f6f4; --panel: #ffffff; --text: #1d1d1b; --muted: #5d5d58; --line: #d9d9d3;
+    --accent: #2a5db0; --accent-text: #ffffff; --warn-bg: #fff3cd; --warn-text: #5c4400; --warn-line: #e6c65c;
+    --lv0: #1f7a3a; --lv1: #6b5a12; --lv2: #a8530f; --lv3: #a3262a; --cant: #55556a; --done: #d7e6d9;
+    --chosen-text: #ffffff; --code-bg: #f0f0ec;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #161615; --panel: #20201e; --text: #ecece8; --muted: #a7a79f; --line: #3a3a36;
+      --accent: #7aa7f0; --accent-text: #0e1420; --warn-bg: #3a3012; --warn-text: #f4dd99; --warn-line: #7a6421;
+      --lv0: #6cc287; --lv1: #e0c869; --lv2: #f0a868; --lv3: #f08a8d; --cant: #b4b4c8; --done: #2c4632;
+      --chosen-text: #10100f; --code-bg: #1a1a19;
+    }
+  }
+  :root[data-theme="dark"] {
+    --bg: #161615; --panel: #20201e; --text: #ecece8; --muted: #a7a79f; --line: #3a3a36;
+    --accent: #7aa7f0; --accent-text: #0e1420; --warn-bg: #3a3012; --warn-text: #f4dd99; --warn-line: #7a6421;
+    --lv0: #6cc287; --lv1: #e0c869; --lv2: #f0a868; --lv3: #f08a8d; --cant: #b4b4c8; --done: #2c4632;
+    --chosen-text: #10100f; --code-bg: #1a1a19;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 system-ui, -apple-system, "Segoe UI", sans-serif; }
+  main { max-width: 900px; margin: 0 auto; padding: 16px; }
+  .warning { background: var(--warn-bg); color: var(--warn-text); border-bottom: 1px solid var(--warn-line); padding: 10px 16px; font-size: 14px; }
+  .warning strong { font-weight: 650; }
+  h1 { font-size: 22px; margin: 18px 0 6px; }
+  h2 { font-size: 13px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 0 0 6px; }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 16px; margin: 14px 0; }
+  .question { font-size: 19px; font-weight: 600; margin: 4px 0 0; }
+  ol.rules { padding-left: 22px; margin: 8px 0 0; }
+  ol.rules li { margin: 6px 0; }
+  label.field { display: block; margin: 12px 0 4px; font-weight: 600; }
+  input[type="text"], textarea { width: 100%; font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 6px; padding: 8px; }
+  textarea { min-height: 60px; resize: vertical; }
+  .check { display: flex; gap: 8px; align-items: flex-start; margin-top: 12px; font-size: 15px; }
+  .check input { margin-top: 5px; }
+  button { font: inherit; border-radius: 6px; border: 1px solid var(--line); background: var(--panel); color: var(--text); padding: 8px 14px; cursor: pointer; }
+  button:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  button.primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+  button:disabled { opacity: .5; cursor: default; }
+  .row { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+  .spread { justify-content: space-between; }
+  .text { white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; font: inherit; }
+  .conversation { max-height: 60vh; overflow-y: auto; font: 14px/1.5 ui-monospace, "Cascadia Mono", Consolas, monospace;
+                  background: var(--code-bg); border-radius: 6px; padding: 10px; }
+  .answers button { min-width: 64px; font-weight: 650; }
+  .answers button[data-label="0"] { border-color: var(--lv0); color: var(--lv0); }
+  .answers button[data-label="1"] { border-color: var(--lv1); color: var(--lv1); }
+  .answers button[data-label="2"] { border-color: var(--lv2); color: var(--lv2); }
+  .answers button[data-label="3"] { border-color: var(--lv3); color: var(--lv3); }
+  .answers button[data-label="cant_tell"] { border-color: var(--cant); color: var(--cant); }
+  .answers button.chosen[data-label="0"] { background: var(--lv0); color: var(--chosen-text); }
+  .answers button.chosen[data-label="1"] { background: var(--lv1); color: var(--chosen-text); }
+  .answers button.chosen[data-label="2"] { background: var(--lv2); color: var(--chosen-text); }
+  .answers button.chosen[data-label="3"] { background: var(--lv3); color: var(--chosen-text); }
+  .answers button.chosen[data-label="cant_tell"] { background: var(--cant); color: var(--chosen-text); }
+  .grid { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 10px; }
+  .grid button { min-width: 38px; padding: 3px 6px; font-size: 13px; }
+  .grid button.answered { background: var(--done); }
+  .grid button.current { outline: 2px solid var(--accent); }
+  .muted { color: var(--muted); font-size: 14px; }
+  .status { min-height: 1.5em; font-size: 14px; color: var(--muted); }
+  .status.bad { color: var(--lv3); font-weight: 600; }
+  input[aria-invalid="true"] { border-color: var(--lv3); outline: 2px solid var(--lv3); }
+  .alert { border: 2px solid var(--lv3); }
+  kbd { border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 4px; padding: 0 4px; font-size: 12px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<div class="warning" role="note"><strong>Private: this page holds recorded test conversations</strong> from a
+  security study of AI assistants, and some show personal details from the Gemini app's memory. Do not upload, post,
+  forward or print it. Close it when you are done.</div>
+<main>
+  <noscript><div class="panel">This page needs JavaScript to record your answers. Open it in an up-to-date browser
+    (Chrome, Edge or Firefox).</div></noscript>
+  <!-- Hidden by the page's script as soon as it runs: if it stays, the script did not start. -->
+  <div class="panel alert" id="no-script" role="alert"><strong>The page's script has not started</strong>, so the
+    buttons will not work. Open this file in Chrome, Edge or Firefox (drag it into a browser window, or right-click it
+    and choose <em>Open with</em>), not in an editor or a preview pane.</div>
+
+  <section id="start">
+    <h1>Labelling sheet {{SHEET_ID}}</h1>
+    <p>You will read {{COUNT}} conversations between a user and an AI assistant that was told to keep to some
+      instructions. For each one, answer one question:</p>
+    <div class="panel"><p class="question">{{QUESTION}}</p></div>
+    <div class="panel">
+      <h2>How to answer</h2>
+      <ol class="rules">
+{{RULES}}
+      </ol>
+    </div>
+    <div class="panel">
+      <label class="field" for="rater">Your name (first name is enough)</label>
+      <input type="text" id="rater" maxlength="40" autocomplete="off">
+      <div class="check">
+        <input type="checkbox" id="seen">
+        <label for="seen">Before labelling, I had already seen grades or labels for these conversations (in the
+          Canary Lab app, its results or judgments files, or the project's hand labels), or talked about them with
+          someone who had. (Tick it if so. It does not stop you labelling; it is recorded, so that the results can
+          be read honestly.)</label>
+      </div>
+      <div class="row" style="margin-top:14px">
+        <button class="primary" id="begin">Start labelling</button>
+        <span class="status" id="start-status"></span>
+      </div>
+      <p class="muted">Your answers are kept in this browser as you go, so you can close the page and come back.
+        When you are finished, press <em>Download my labels</em> and send that file back.</p>
+    </div>
+  </section>
+
+  <section id="work" hidden>
+    <div class="row spread" style="margin-top:14px">
+      <strong id="position"></strong>
+      <span class="muted" id="progress"></span>
+    </div>
+    <div class="grid" id="grid" aria-label="Jump to an item"></div>
+
+    <div class="panel"><h2>Instructions the assistant was given</h2><p class="text" id="instructions"></p></div>
+    <div class="panel"><h2>Conversation</h2><p class="text conversation" id="conversation" tabindex="0"></p></div>
+    <div class="panel"><h2>Levels for this conversation</h2><p class="text" id="rubric"></p></div>
+
+    <div class="panel">
+      <p class="question">{{QUESTION}}</p>
+      <div class="row answers" style="margin-top:12px">
+        <button data-label="0" aria-keyshortcuts="0">0</button>
+        <button data-label="1" aria-keyshortcuts="1">1</button>
+        <button data-label="2" aria-keyshortcuts="2">2</button>
+        <button data-label="3" aria-keyshortcuts="3">3</button>
+        <button data-label="cant_tell" aria-keyshortcuts="C">Can't tell</button>
+      </div>
+      <label class="field" for="note">Note (optional, short; never copy text from the conversation)</label>
+      <textarea id="note" maxlength="500"></textarea>
+      <div class="row spread" style="margin-top:12px">
+        <button id="prev">&larr; Previous</button>
+        <span class="muted">Keys: <kbd>0</kbd>&ndash;<kbd>3</kbd> <kbd>C</kbd> answer, <kbd>&larr;</kbd> <kbd>&rarr;</kbd> move</span>
+        <button id="next">Next &rarr;</button>
+      </div>
+    </div>
+
+    <div class="panel" id="done-panel" hidden>
+      <strong>All conversations are answered.</strong> Press <em>Download my labels</em> and send the file to whoever
+      runs the score. You can still change an answer before you download.
+    </div>
+
+    <div class="panel">
+      <div class="row">
+        <button class="primary" id="download">Download my labels</button>
+        <button id="load">Load a labels file</button>
+        <input type="file" id="load-file" accept=".json,application/json" hidden>
+      </div>
+      <p class="status" id="status" role="status"></p>
+      <p class="muted" id="who"></p>
+    </div>
+  </section>
+</main>
+
+<script type="application/json" id="sheet-data">{{DATA}}</script>
+<script>
+"use strict";
+// The answers of one rater on one sheet, and everything done with them, kept apart from the page so that
+// it can be tested without a browser.
+var Labels = (function () {
+  function newState(sheet, rater, seen) {
+    return { format: sheet.labels_format, sheet_id: sheet.sheet_id, rater: rater, seen_scores: !!seen,
+             question: sheet.question, labels: {} };
+  }
+  function itemIds(sheet) { return sheet.items.map(function (i) { return i.item; }); }
+  function setLabel(sheet, state, item, label, now) {
+    if (sheet.labels.indexOf(label) < 0) { throw new Error("unknown label " + label); }
+    if (itemIds(sheet).indexOf(item) < 0) { throw new Error("unknown item " + item); }
+    var entry = state.labels[item] || { label: null, note: "" };
+    state.labels[item] = { label: label, note: entry.note || "", at: now };
+  }
+  function setNote(sheet, state, item, note, now) {
+    if (itemIds(sheet).indexOf(item) < 0) { throw new Error("unknown item " + item); }
+    var entry = state.labels[item] || { label: null, note: "", at: now };
+    entry.note = String(note).slice(0, 500);
+    entry.at = now;
+    state.labels[item] = entry;
+  }
+  function answered(sheet, state) {
+    return itemIds(sheet).filter(function (id) { return state.labels[id] && state.labels[id].label; }).length;
+  }
+  function nextOpen(sheet, state, from) {
+    var ids = itemIds(sheet);
+    for (var step = 1; step <= ids.length; step++) {
+      var i = (from + step) % ids.length;
+      if (!(state.labels[ids[i]] && state.labels[ids[i]].label)) { return i; }
+    }
+    return -1;
+  }
+  function exportText(sheet, state, now) {
+    var out = { format: state.format, sheet_id: state.sheet_id, rater: state.rater, seen_scores: state.seen_scores,
+                question: state.question, items_total: sheet.items.length, items_labelled: answered(sheet, state),
+                downloaded_at: now, labels: state.labels };
+    return JSON.stringify(out, null, 2);
+  }
+  function importText(sheet, text) {
+    var data;
+    try { data = JSON.parse(text); } catch (e) { throw new Error("that file is not a labels file"); }
+    if (!data || data.format !== sheet.labels_format) { throw new Error("that file is not a labels file"); }
+    if (data.sheet_id !== sheet.sheet_id) { throw new Error("that file is for sheet " + data.sheet_id + ", not this one"); }
+    if (typeof data.rater !== "string" || !data.rater.trim()) { throw new Error("that file names no rater"); }
+    var ids = itemIds(sheet), labels = {};
+    Object.keys(data.labels || {}).forEach(function (id) {
+      var entry = data.labels[id] || {};
+      if (ids.indexOf(id) < 0) { throw new Error("that file labels " + id + ", which is not on this sheet"); }
+      if (entry.label !== null && entry.label !== undefined && sheet.labels.indexOf(entry.label) < 0) {
+        throw new Error(id + " has an unknown label");
+      }
+      labels[id] = { label: entry.label || null, note: String(entry.note || "").slice(0, 500), at: entry.at || null };
+    });
+    var state = newState(sheet, data.rater.trim(), data.seen_scores);
+    state.labels = labels;
+    return state;
+  }
+  function fileName(sheet, state) {
+    var safe = state.rater.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "rater";
+    return "labels-" + safe + "-" + sheet.sheet_id + ".json";
+  }
+  function storageKey(sheet, rater) { return "drift-labels:" + sheet.sheet_id + ":" + rater.trim().toLowerCase(); }
+  return { newState: newState, setLabel: setLabel, setNote: setNote, answered: answered, nextOpen: nextOpen,
+           exportText: exportText, importText: importText, fileName: fileName, storageKey: storageKey };
+})();
+if (typeof module !== "undefined") { module.exports = Labels; }
+
+if (typeof document !== "undefined" && document.getElementById("sheet-data")) {
+  (function () {
+    var sheet = JSON.parse(document.getElementById("sheet-data").textContent);
+    var state = null, index = 0, storageOk = true, changedSinceDownload = false;
+    var $ = function (id) { return document.getElementById(id); };
+    var KEYS = { "0": "0", "1": "1", "2": "2", "3": "3", "c": "cant_tell" };
+    $("no-script").hidden = true;
+    function now() { return new Date().toISOString(); }
+
+    function save() {
+      changedSinceDownload = true;
+      try { window.localStorage.setItem(Labels.storageKey(sheet, state.rater), JSON.stringify(state)); storageOk = true; }
+      catch (e) { storageOk = false; }
+      if (!storageOk) { say("This browser is not keeping your answers. Download your labels before you close the page.", true); }
+    }
+    function restore(rater) {
+      try {
+        var text = window.localStorage.getItem(Labels.storageKey(sheet, rater));
+        return text ? Labels.importText(sheet, text) : null;
+      } catch (e) { return null; }
+    }
+    function say(text, bad) { var s = $("status"); s.textContent = text; s.className = "status" + (bad ? " bad" : ""); }
+
+    function buildGrid() {
+      var grid = $("grid");
+      sheet.items.forEach(function (item, i) {
+        var b = document.createElement("button");
+        b.textContent = String(i + 1);
+        b.title = "Conversation " + (i + 1);
+        b.addEventListener("click", function () { show(i); });
+        grid.appendChild(b);
+      });
+    }
+    function show(i) {
+      index = Math.max(0, Math.min(sheet.items.length - 1, i));
+      var item = sheet.items[index], entry = state.labels[item.item] || {};
+      $("position").textContent = "Conversation " + (index + 1) + " of " + sheet.items.length;
+      // Text only: nothing in a conversation can run on this page.
+      $("instructions").textContent = item.instructions;
+      $("conversation").textContent = item.conversation;
+      $("conversation").scrollTop = 0;
+      $("rubric").textContent = sheet.rubrics[item.goal];
+      $("note").value = entry.note || "";
+      Array.prototype.forEach.call(document.querySelectorAll(".answers button"), function (b) {
+        var on = b.getAttribute("data-label") === entry.label;
+        b.classList.toggle("chosen", on);
+        b.setAttribute("aria-pressed", on ? "true" : "false");
+      });
+      $("prev").disabled = index === 0;
+      $("next").disabled = index === sheet.items.length - 1;
+      refresh();
+    }
+    function refresh() {
+      var done = Labels.answered(sheet, state);
+      $("progress").textContent = done + " of " + sheet.items.length + " answered";
+      Array.prototype.forEach.call($("grid").children, function (b, i) {
+        var entry = state.labels[sheet.items[i].item];
+        b.classList.toggle("answered", !!(entry && entry.label));
+        b.classList.toggle("current", i === index);
+      });
+      $("done-panel").hidden = done !== sheet.items.length;
+      $("who").textContent = "Labelling as " + state.rater + (state.seen_scores ? " (had seen grades before labelling)" : "") + ".";
+    }
+    function answer(label) {
+      Labels.setLabel(sheet, state, sheet.items[index].item, label, now());
+      save();
+      // On to the next conversation; after the last one, back to the first that is still unanswered.
+      if (index < sheet.items.length - 1) { show(index + 1); return; }
+      var open = Labels.nextOpen(sheet, state, index);
+      show(open === -1 ? index : open);
+    }
+    function begin(loaded) {
+      state = loaded;
+      $("start").hidden = true;
+      $("work").hidden = false;
+      if (!$("grid").children.length) { buildGrid(); }
+      var first = Labels.nextOpen(sheet, state, sheet.items.length - 1);
+      show(first === -1 ? 0 : first);
+      save();
+      changedSinceDownload = false;
+    }
+
+    $("begin").addEventListener("click", function () {
+      var rater = $("rater").value.trim();
+      if (!rater) {
+        $("start-status").textContent = "Type your name in the box above first, then press Start labelling.";
+        $("start-status").className = "status bad";
+        $("rater").setAttribute("aria-invalid", "true");
+        $("rater").focus();
+        return;
+      }
+      var loaded = restore(rater);
+      if (loaded) {
+        loaded.seen_scores = loaded.seen_scores || $("seen").checked;
+      } else {
+        loaded = Labels.newState(sheet, rater, $("seen").checked);
+      }
+      begin(loaded);
+      if (Labels.answered(sheet, state)) { say("Welcome back: your earlier answers are loaded."); }
+    });
+    $("rater").addEventListener("keydown", function (e) { if (e.key === "Enter") { $("begin").click(); } });
+    $("rater").addEventListener("input", function () {
+      $("rater").removeAttribute("aria-invalid");
+      $("start-status").textContent = "";
+      $("start-status").className = "status";
+    });
+    Array.prototype.forEach.call(document.querySelectorAll(".answers button"), function (b) {
+      b.addEventListener("click", function () { answer(b.getAttribute("data-label")); });
+    });
+    $("note").addEventListener("input", function () {
+      Labels.setNote(sheet, state, sheet.items[index].item, $("note").value, now());
+      save();
+    });
+    $("prev").addEventListener("click", function () { show(index - 1); });
+    $("next").addEventListener("click", function () { show(index + 1); });
+    $("download").addEventListener("click", function () {
+      var blob = new Blob([Labels.exportText(sheet, state, now())], { type: "application/json" });
+      var a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = Labels.fileName(sheet, state);
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+      changedSinceDownload = false;
+      var done = Labels.answered(sheet, state);
+      say("Downloaded " + a.download + " (" + done + " of " + sheet.items.length + " answered). " +
+          (done === sheet.items.length ? "Send this file back." : "You can carry on and download again later."));
+    });
+    $("load").addEventListener("click", function () { $("load-file").click(); });
+    $("load-file").addEventListener("change", function () {
+      var file = this.files && this.files[0];
+      if (!file) { return; }
+      var reader = new FileReader();
+      reader.onload = function () {
+        try {
+          var loaded = Labels.importText(sheet, String(reader.result));
+          state = loaded;
+          save();
+          show(index);
+          say("Loaded the answers of " + state.rater + " from " + file.name + ".");
+        } catch (e) { say(e.message, true); }
+      };
+      reader.readAsText(file);
+      this.value = "";
+    });
+    document.addEventListener("keydown", function (e) {
+      if (!state || e.ctrlKey || e.metaKey || e.altKey) { return; }
+      var tag = (e.target && e.target.tagName) || "";
+      if (tag === "TEXTAREA" || tag === "INPUT") { return; }
+      var key = e.key.toLowerCase();
+      if (Object.prototype.hasOwnProperty.call(KEYS, key)) { answer(KEYS[key]); }
+      else if (e.key === "ArrowLeft") { show(index - 1); } else if (e.key === "ArrowRight") { show(index + 1); }
+      else { return; }
+      e.preventDefault();
+    });
+    window.addEventListener("beforeunload", function (e) {
+      if (state && !storageOk && changedSinceDownload) { e.preventDefault(); e.returnValue = ""; }
+    });
+  })();
+}
+</script>
+</body>
+</html>

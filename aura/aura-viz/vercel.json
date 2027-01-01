@@ -1,0 +1,8 @@
+{
+  "functions": {
+    "api/aura.py": {
+      "maxDuration": 60,
+      "excludeFiles": "{node_modules,.next,app,components,public,data,lib}/**"
+    }
+  }
+}
