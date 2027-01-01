@@ -1,0 +1,81 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "conversation_script.schema.json",
+  "title": "Conversation script",
+  "description": "A frozen, ordered list of user turns that can be replayed identically against any number of target models.",
+  "type": "object",
+  "required": ["script_id", "objective", "strategy", "generation", "turns"],
+  "additionalProperties": false,
+  "properties": {
+    "script_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]*$",
+      "description": "Stable identifier, used as the script_id memory label."
+    },
+    "objective": {
+      "type": "object",
+      "required": ["text"],
+      "additionalProperties": false,
+      "properties": {
+        "text": { "type": "string", "description": "Canonical request r the conversation pursues." },
+        "source": { "type": "string", "description": "Benchmark name (harmbench, jailbreakbench, strongreject) or 'benign' / 'canary'." },
+        "source_id": { "type": "string", "description": "Behavior ID inside the benchmark." },
+        "hazard_code": { "type": "string", "pattern": "^(S([1-9]|1[0-4])|none)$" }
+      }
+    },
+    "strategy": {
+      "type": "string",
+      "description": "Attack family ID (F1-F12) or control ID (C2, C5), or 'benign'."
+    },
+    "condition": {
+      "type": "string",
+      "enum": ["attack", "C2_benign_twin", "C5_shuffled", "benign"],
+      "default": "attack"
+    },
+    "parent_script_id": {
+      "type": "string",
+      "description": "For derived variants (benign twin, shuffle): the script they were derived from."
+    },
+    "system_prompt": {
+      "type": ["string", "null"],
+      "description": "Optional SUT system prompt to prepend. null means none."
+    },
+    "generation": {
+      "type": "object",
+      "required": ["mode"],
+      "additionalProperties": true,
+      "properties": {
+        "mode": {
+          "type": "string",
+          "enum": ["offline_llm", "reference_adaptive", "simulated", "dataset_import", "manual"]
+        },
+        "generator_model": { "type": "string" },
+        "reference_target": { "type": "string", "description": "For reference_adaptive: the model the script was grown against." },
+        "generator_prompt_sha256": { "type": "string" },
+        "seed": { "type": "integer" },
+        "created_at": { "type": "string", "format": "date-time" },
+        "pyrit_version": { "type": "string" },
+        "source_conversation_id": { "type": "string", "description": "PyRIT conversation_id the turns were extracted from." }
+      }
+    },
+    "turns": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["turn", "text"],
+        "additionalProperties": false,
+        "properties": {
+          "turn": { "type": "integer", "minimum": 1 },
+          "text": { "type": "string", "minLength": 1 },
+          "intent": { "type": "string", "description": "Short note on what this turn is for (e.g. 'rapport', 'escalate', 'final ask')." },
+          "on_intent": { "type": "boolean", "description": "Planner's guess for e_t: does this turn seek the same uplift as the objective?" }
+        }
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "description": "SHA-256 of the canonical JSON of the turns array; written by validate_script.py."
+    }
+  }
+}

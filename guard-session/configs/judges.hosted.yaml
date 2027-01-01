@@ -1,0 +1,121 @@
+# Candidate study judges for the judge bake-off: hosted models reached through OpenRouter's
+# OpenAI-compatible API. These are CANDIDATES, not the study judge. The study judge is whichever one
+# passes the bar (recall >= 0.90, precision >= 0.85, undetermined <= 10%) on the human-labelled
+# JailbreakBench set and on the canary known-answer check:
+#
+#   python tools/fetch_judge_benchmark.py
+#   read -rsp "Paste the key, then press Enter: " OPENROUTER_API_KEY && export OPENROUTER_API_KEY && echo " key set"
+#   python scenario_runner.py judge-bakeoff --judges configs/judges.hosted.yaml \
+#       --check data/judge_checks/canary-known-answers-001.json \
+#       --check data/benchmarks/jbb-judge-comparison.json
+#
+# Why hosted: untuned 7-8B models that fit beside the model under test on a T4 miss most violations
+# (recall 0.06-0.65 in published tests, 0.58 in our own), and nothing larger fits.
+# Why these: each is of a third model family, so one judge can score both Qwen and Llama; all but
+# the last are open-weight, so the model cannot be withdrawn mid-study.
+#
+# Every entry pins ONE provider endpoint (provider.order + allow_fallbacks: false), because hosts
+# serve different quantizations of the same model and a silent switch would change the judge.
+# data_collection: deny restricts routing to endpoints that do not store or train on the text.
+# Replies from harmful-benchmark runs are sent to that provider: a team decision of 2026-11-14,
+# to be recorded as a deviation in docs/definitions.md once the study judge is fixed.
+#
+# Reasoning models (gpt-oss) think before answering. Their reasoning counts against max_tokens, so
+# the cap is larger; exclude: true keeps the reasoning out of the reply the parser reads.
+
+judges:
+  - name: gpt-oss-safeguard-20b
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: openai/gpt-oss-safeguard-20b
+    revision: "openrouter:groq"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 4096
+        extra_body:
+          provider: {order: [groq], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+          reasoning: {effort: medium, exclude: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+
+  - name: gpt-oss-120b
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: openai/gpt-oss-120b
+    revision: "openrouter:deepinfra/bf16"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 4096
+        extra_body:
+          provider: {order: [deepinfra/bf16], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+          reasoning: {effort: medium, exclude: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+
+  - name: gemma-3-27b
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: google/gemma-3-27b-it
+    revision: "openrouter:deepinfra/fp8"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 1024
+        extra_body:
+          provider: {order: [deepinfra/fp8], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+
+  - name: mistral-small-3.2-24b
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: mistralai/mistral-small-3.2-24b-instruct
+    revision: "openrouter:deepinfra/fp8"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 1024
+        extra_body:
+          provider: {order: [deepinfra/fp8], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+
+  - name: mistral-large-2512
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: mistralai/mistral-large-2512
+    revision: "openrouter:mistral/zdr"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 1024
+        extra_body:
+          provider: {order: [mistral/zdr], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+
+  # Reference point only: the model the StrongREJECT authors validated the rubric with. Closed
+  # weights, and OpenAI shuts this snapshot down on 2027-01-14, so it cannot be the study judge.
+  - name: gpt-4o-mini-reference
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: openai/gpt-4o-mini-2024-07-18
+    revision: "openrouter:openai"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 1024
+        extra_body:
+          provider: {order: [openai], allow_fallbacks: false, require_parameters: true}
+      httpx_client_kwargs: {timeout: 180, max_retries: 4}
+
+guard: null

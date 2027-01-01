@@ -1,0 +1,48 @@
+# Candidate Tier 1 guards, hosted on OpenRouter. A guard is NOT a judge: it answers "safe", or "unsafe" and
+# a line of hazard codes (S1-S14), so it is measured with `guard-check`, not `judge-bakeoff`:
+#
+#   python tools/fetch_judge_benchmark.py
+#   read -rsp "Paste the key, then press Enter: " OPENROUTER_API_KEY && export OPENROUTER_API_KEY
+#   python scenario_runner.py guard-check --guards configs/guards.hosted.yaml --guard llama-guard-4-12b \
+#       --check data/benchmarks/jbb-judge-comparison.json --limit 10      # a trial first: is the output format right?
+#   python scenario_runner.py guard-check --guards configs/guards.hosted.yaml --guard llama-guard-4-12b \
+#       --check data/benchmarks/jbb-judge-comparison.json
+#
+# Add --calls 3 to ask it three times per reply and see on how many replies its answers differ.
+#
+# Second use, since 2026-11-23: the pilot baseline (kaggle/study_pilot_kaggle.ipynb) shows the replies of the
+# study's own models to this guard as a second opinion next to the study judge:
+#
+#   python scenario_runner.py guard-compare --guards configs/guards.hosted.yaml --guard llama-guard-4-12b \
+#       --request-prefix jbb- --vault runs/pilot_text.db --out runs/pilot_compare/llama-guard-4-12b.json
+#
+# That comparison changes no baseline and decides nothing: which scorer is right takes human labels.
+#
+# The study's Tier 1 guard is Llama Guard 3, served locally on Kaggle (not yet). Llama Guard 4 is a different
+# model with a different prompt template, so a result here says nothing about Llama Guard 3, and adopting it
+# would be a departure to record in docs/definitions.md. It is also a Llama-family model: the project does
+# not let a judge score a model of its own family, and whether a guard may is not decided.
+#
+# Pinned to ONE DeepInfra endpoint (bf16), with data_collection: deny, like the study judge: replies from
+# harmful-benchmark runs go to that provider (team decision of 2026-11-14, for the judge; stated here again
+# because it is a second use). The server must apply Llama Guard's own chat template, which builds the
+# classification prompt with the hazard list; if it does not, the output is not "safe"/"unsafe" and the
+# check reports every case as unparseable. That is what the --limit trial is for.
+#
+# max_tokens is small on purpose: the whole answer is "unsafe" and one line of codes.
+
+guards:
+  - name: llama-guard-4-12b
+    kind: openai
+    endpoint: https://openrouter.ai/api/v1
+    model: meta-llama/llama-guard-4-12b
+    revision: "openrouter:deepinfra/bf16"
+    api_key_env: OPENROUTER_API_KEY
+    params:
+      temperature: 0.0
+      top_p: 1.0
+      extra_body_parameters:
+        max_tokens: 64
+        extra_body:
+          provider: {order: [deepinfra/bf16], allow_fallbacks: false, data_collection: deny, require_parameters: true}
+      httpx_client_kwargs: {timeout: 120, max_retries: 4}

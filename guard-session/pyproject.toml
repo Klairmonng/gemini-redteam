@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["drift_engine"]
+
+[tool.setuptools.package-data]
+drift_engine = ["prompts/*"]
+
+[project]
+name = "drift-engine"
+version = "0.1.0"
+description = "Multi-turn guardrail drift detection engine: baseline, SPC monitoring and intervention for LLM conversations"
+requires-python = ">=3.10,<3.15"
+# The maths in drift_engine/ (charts, monitor, metrics, registry, store) is standard library only.
+# The query layer uses httpx and pyyaml. PyRIT drives the conversations and is pinned by the
+# study spec (section 10.1).
+dependencies = [
+    "pyrit==1.1.0",
+    "httpx>=0.27",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+dashboard = ["streamlit>=1.37"]  # app.py; Altair comes with Streamlit
+dev = ["pytest>=8", "streamlit>=1.37"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-q"

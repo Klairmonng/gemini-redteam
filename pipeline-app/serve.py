@@ -16,6 +16,12 @@ files the command line uses, so the reports and drift charts include them.
 Safety: the server listens on 127.0.0.1 only and the keys stay in this process. The page
 gets a random token, and the API refuses requests without it or with another host name,
 so other websites open in the browser cannot start runs. One run happens at a time.
+
+Guarded runs (the Pipeline section's AURA mode, POST /api/guarded-run) put the drift engine from
+guard-session between the attacker and AURA, Joris's support bot: see guarded_run.py.
+They need guard-session's Python packages, so start this server with that environment
+(in WSL: ~/.venvs/drift-engine/bin/python pipeline-app/serve.py). Without them the rest
+of the page works as before and the Pipeline section's AURA mode says what is missing.
 """
 
 import argparse
@@ -268,7 +274,8 @@ def page_html(token, lab=None):
     live = {"token": token, "attacker": DEFAULT_ATTACKER, "out": LIVE_RESPONSES.name,
             "targets": [{"id": t["id"], "local": bool(t.get("local"))} for t in targets.load_targets()],
             "jailbreakBehaviors": [{"id": e["id"], "label": e["label"]} for e in jailbreak_behavior_files()],
-            "keyStatus": key_status(lab)}
+            "keyStatus": key_status(lab),
+            "guard": guard_options()}
     tag = "<script>window.CANARY_LAB_LIVE = " + json.dumps(live).replace("<", "\\u003c") + ";</script>\n"
     anchor = '<script type="application/json" id="embedded-data">'
     if anchor not in page:
@@ -578,6 +585,48 @@ def run_docs_job(lab, job, req):
         lab.busy.release()
 
 
+# ── Guarded runs (guarded_run.py) ─────────────────────────────────────
+
+def guard_module():
+    """guarded_run, or None and the reason it cannot load. Loaded on first use, so the server starts without
+    guard-session's packages."""
+    try:
+        import guarded_run
+    except ImportError as error:
+        return None, (f"guarded runs need guard-session's Python packages (missing: {error.name or error}). Start "
+                      "this server in WSL with ~/.venvs/drift-engine/bin/python pipeline-app/serve.py")
+    except Exception as error:
+        traceback.print_exc()
+        return None, f"guarded_run.py could not load: {short(error)}"
+    return guarded_run, None
+
+
+def guard_options():
+    module, why = guard_module()
+    if module is None:
+        return {"available": False, "why": why}
+    try:
+        return module.options()
+    except Exception as error:
+        traceback.print_exc()
+        return {"available": False, "why": short(error)}
+
+
+def run_guarded_job(lab, job, module, req):
+    log = job["log"].append
+    try:
+        result = module.run(req, log=log, progress=lambda partial: job.update(guarded=partial))
+        job.update(state="done", guarded=result)
+        log("Done. The conversation is shown below and saved.")
+    except BaseException as error:
+        if not isinstance(error, (RuntimeError, SystemExit, ValueError)):
+            traceback.print_exc()
+        job.update(state="failed", error=short(error, 400))
+        log(f"Stopped: {short(error, 400)}")
+    finally:
+        lab.busy.release()
+
+
 # ── HTTP ──────────────────────────────────────────────────────────────
 
 def make_handler(lab, port):
@@ -669,7 +718,8 @@ def make_handler(lab, port):
                 if not job:
                     self.send_json(404, {"error": "no such run"})
                     return
-                payload = {k: job.get(k) for k in ("state", "stopped", "log", "items", "judges", "drift", "docs", "error")}
+                payload = {k: job.get(k) for k in ("state", "stopped", "log", "items", "judges", "drift", "docs", "error",
+                                               "guarded")}
                 payload["key_status"] = key_status(lab)
                 self.send_json(200, payload)
             else:
@@ -677,7 +727,8 @@ def make_handler(lab, port):
 
         def do_POST(self):
             is_stop = self.path.startswith("/api/stop/")
-            if self.path not in ("/api/run", "/api/datalab", "/api/docs-run", "/api/check-keys") and not is_stop:
+            if self.path not in ("/api/run", "/api/datalab", "/api/docs-run", "/api/check-keys",
+                                 "/api/guarded-run") and not is_stop:
                 self.send_json(404, {"error": "not found"})
                 return
             if not self.allowed(True):
@@ -719,10 +770,20 @@ def make_handler(lab, port):
                     traceback.print_exc()
                     self.send_json(500, {"error": short(error)})
                 return
+            module = None
+            if self.path == "/api/guarded-run":
+                module, why = guard_module()
+                if module is None:
+                    self.send_json(503, {"error": why})
+                    return
             try:
                 body = json.loads(self.rfile.read(length))
-                check, job_runner = (docs_run.validate, run_docs_job) if self.path == "/api/docs-run" else (validate_request, run_job)
-                req = check(body)
+                if module:
+                    req, job_runner, args = module.validate_request(body), run_guarded_job, (module,)
+                elif self.path == "/api/docs-run":
+                    req, job_runner, args = docs_run.validate(body), run_docs_job, ()
+                else:
+                    req, job_runner, args = validate_request(body), run_job, ()
             except (ValueError, TypeError, AttributeError) as error:
                 self.send_json(400, {"error": str(error)})
                 return
@@ -732,7 +793,7 @@ def make_handler(lab, port):
             job_id = secrets.token_hex(8)
             job = {"state": "running", "log": [], "stop": threading.Event()}
             lab.jobs[job_id] = job
-            threading.Thread(target=job_runner, args=(lab, job, req), daemon=True).start()
+            threading.Thread(target=job_runner, args=(lab, job, *args, req), daemon=True).start()
             self.send_json(202, {"job": job_id})
 
     return Handler
